@@ -1,0 +1,273 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-13T20:45:20.028Z",
+  "title": "校园代拿设计规范",
+  "extensions": {
+    "colorMeta": {
+      "canvas": {
+        "role": "neutral",
+        "displayName": "页面浅灰"
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "卡片近白"
+      },
+      "white": {
+        "role": "neutral",
+        "displayName": "控件白色"
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "正文深灰"
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "说明灰"
+      },
+      "text-quiet": {
+        "role": "neutral",
+        "displayName": "次要灰"
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "分隔线浅灰"
+      },
+      "field-line": {
+        "role": "neutral",
+        "displayName": "输入框边线"
+      },
+      "button-neutral": {
+        "role": "neutral",
+        "displayName": "按钮浅灰"
+      },
+      "tag-neutral": {
+        "role": "neutral",
+        "displayName": "取消标签底色"
+      },
+      "track": {
+        "role": "neutral",
+        "displayName": "进度条轨道"
+      },
+      "brand": {
+        "role": "primary",
+        "displayName": "品牌红"
+      },
+      "brand-text": {
+        "role": "primary",
+        "displayName": "品牌深红"
+      },
+      "brand-soft": {
+        "role": "primary",
+        "displayName": "选项浅红"
+      },
+      "error-text": {
+        "role": "secondary",
+        "displayName": "错误深红"
+      },
+      "blue": {
+        "role": "secondary",
+        "displayName": "状态深蓝"
+      },
+      "blue-soft": {
+        "role": "secondary",
+        "displayName": "状态浅蓝"
+      },
+      "amber": {
+        "role": "secondary",
+        "displayName": "状态深琥珀"
+      },
+      "amber-soft": {
+        "role": "secondary",
+        "displayName": "状态浅琥珀"
+      },
+      "green": {
+        "role": "secondary",
+        "displayName": "状态深绿"
+      },
+      "green-soft": {
+        "role": "secondary",
+        "displayName": "状态浅绿"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "首页标题",
+        "purpose": "首页两行标题。"
+      },
+      "headline": {
+        "displayName": "任务标题",
+        "purpose": "模板卡与订单卡标题。"
+      },
+      "title": {
+        "displayName": "分区标题",
+        "purpose": "区分首页与列表的内容分区。"
+      },
+      "body": {
+        "displayName": "正文",
+        "purpose": "中文界面正文与表单内容。"
+      },
+      "label": {
+        "displayName": "字段标签",
+        "purpose": "说明每个字段的用途。"
+      },
+      "caption": {
+        "displayName": "辅助说明",
+        "purpose": "任务摘要与步骤提示。"
+      },
+      "button": {
+        "displayName": "按钮文字",
+        "purpose": "显示操作名称。"
+      },
+      "status": {
+        "displayName": "订单状态",
+        "purpose": "标注订单当前阶段。"
+      },
+      "tab": {
+        "displayName": "底栏标签",
+        "purpose": "标注三个主入口。"
+      },
+      "amount": {
+        "displayName": "汇总金额",
+        "purpose": "显示钱包汇总。"
+      }
+    },
+    "shadows": [
+      {
+        "name": "card",
+        "value": "0 2px 4px rgba(28, 25, 25, .08)",
+        "purpose": "通用卡片与个人页头像。"
+      },
+      {
+        "name": "tab-bar",
+        "value": "0 -1px 3px rgba(25, 20, 20, .08)",
+        "purpose": "固定底栏与上方内容之间的边界。"
+      },
+      {
+        "name": "wallet-summary",
+        "value": "0 5px 8px rgba(34, 28, 28, .10)",
+        "purpose": "钱包汇总卡。"
+      },
+      {
+        "name": "h5-shell",
+        "value": "0 0 28px rgba(42, 38, 38, .08)",
+        "purpose": "H5 宽屏中居中的手机画布边缘。"
+      }
+    ],
+    "motion": [
+      {
+        "name": "press-opacity",
+        "value": "opacity .15s ease",
+        "purpose": "交互控件按下时的透明度变化。H5 在系统减少动态效果时取消此过渡。"
+      },
+      {
+        "name": "form-step-width",
+        "value": "width .18s ease-out",
+        "purpose": "发布表单切换步骤时的进度条变化。"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow-template-cards",
+        "value": "370px"
+      },
+      {
+        "name": "tab-bar-fixed-gutter",
+        "value": "460px"
+      },
+      {
+        "name": "h5-shell-shadow",
+        "value": "600px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "主按钮",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "发布、付款与确认收货。",
+      "html": "<button type=\"button\" class=\"ds-button-primary\">发布任务</button>",
+      "css": ".ds-button-primary { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 43px; padding: 8px 12px; border: 0; border-radius: 11px; background: var(--brand, #D12A48); color: #FFFFFF; font: 650 14px/1.25 -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; text-align: center; }\n.ds-button-primary { transition: opacity .15s ease; }\n.ds-button-primary:active { opacity: .72; }\n.ds-button-primary:disabled { opacity: .55; }\n.ds-button-primary:focus-visible { outline: 2px solid var(--brand-text, #B8203C); outline-offset: 2px; }\n@media (prefers-reduced-motion: reduce) { .ds-button-primary { transition: none; } }"
+    },
+    {
+      "name": "深灰按钮",
+      "kind": "button",
+      "refersTo": "button-dark",
+      "description": "联系接单员及部分次操作。",
+      "html": "<button type=\"button\" class=\"ds-button-dark\">联系接单员</button>",
+      "css": ".ds-button-dark { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 43px; padding: 8px 12px; border: 0; border-radius: 11px; background: var(--ink, #424242); color: #FFFFFF; font: 650 14px/1.25 -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; text-align: center; }\n.ds-button-dark { transition: opacity .15s ease; }\n.ds-button-dark:active { opacity: .72; }\n.ds-button-dark:disabled { opacity: .55; }\n.ds-button-dark:focus-visible { outline: 2px solid var(--brand-text, #B8203C); outline-offset: 2px; }\n@media (prefers-reduced-motion: reduce) { .ds-button-dark { transition: none; } }"
+    },
+    {
+      "name": "浅灰按钮",
+      "kind": "button",
+      "refersTo": "button-neutral",
+      "description": "返回上一步与问题反馈。",
+      "html": "<button type=\"button\" class=\"ds-button-neutral\">上一步</button>",
+      "css": ".ds-button-neutral { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 43px; padding: 8px 12px; border: 0; border-radius: 11px; background: #E6E6E6; color: var(--ink, #424242); font: 650 14px/1.25 -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; text-align: center; }\n.ds-button-neutral { transition: opacity .15s ease; }\n.ds-button-neutral:active { opacity: .72; }\n.ds-button-neutral:disabled { opacity: .55; }\n.ds-button-neutral:focus-visible { outline: 2px solid var(--brand-text, #B8203C); outline-offset: 2px; }\n@media (prefers-reduced-motion: reduce) { .ds-button-neutral { transition: none; } }"
+    },
+    {
+      "name": "已选表单按钮",
+      "kind": "button",
+      "refersTo": "button-soft",
+      "description": "用于服务类型和接单员条件的选中项。",
+      "html": "<button type=\"button\" class=\"ds-button-soft\" aria-pressed=\"true\">不限</button>",
+      "css": ".ds-button-soft { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 8px 12px; border: 0; border-radius: 11px; background: var(--brand-soft, #FBE9ED); color: var(--brand-text, #B8203C); font: 650 14px/1.25 -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; text-align: center; }\n.ds-button-soft { transition: opacity .15s ease; }\n.ds-button-soft:active { opacity: .72; }\n.ds-button-soft:disabled { opacity: .55; }\n.ds-button-soft:focus-visible { outline: 2px solid var(--brand-text, #B8203C); outline-offset: 2px; }\n@media (prefers-reduced-motion: reduce) { .ds-button-soft { transition: none; } }"
+    },
+    {
+      "name": "描边表单按钮",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "用于尚未选中的表单选项。",
+      "html": "<button type=\"button\" class=\"ds-button-outline\" aria-pressed=\"false\">帮取外卖</button>",
+      "css": ".ds-button-outline { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--field-line, #DCDCDC); border-radius: 11px; background: var(--paper, #FDFDFD); color: var(--ink, #424242); font: 650 14px/1.25 -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; text-align: center; }\n.ds-button-outline { transition: opacity .15s ease; }\n.ds-button-outline:active { opacity: .72; }\n.ds-button-outline:disabled { opacity: .55; }\n.ds-button-outline:focus-visible { outline: 2px solid var(--brand-text, #B8203C); outline-offset: 2px; }\n@media (prefers-reduced-motion: reduce) { .ds-button-outline { transition: none; } }"
+    },
+    {
+      "name": "单行输入框",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "独立标签配白底输入框，次要灰承载占位提示。",
+      "html": "<label class=\"ds-field-label\" for=\"ds-order-title\">任务标题</label><input class=\"ds-field\" id=\"ds-order-title\" placeholder=\"例如：代取一件快递\">",
+      "css": ".ds-field-label { display: block; margin-bottom: 6px; color: var(--ink, #424242); font: 700 13px -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; }\n.ds-field { box-sizing: border-box; display: block; width: 100%; min-height: 43px; padding: 10px 11px; border: 1px solid var(--field-line, #DCDCDC); border-radius: 9px; background: #FFFFFF; color: var(--ink, #424242); font: 14px/21px -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; }\n.ds-field::placeholder { color: var(--text-quiet, #6B6B6B); }\n.ds-field:focus-visible { outline: 2px solid var(--brand-text, #B8203C); outline-offset: 2px; }"
+    },
+    {
+      "name": "订单状态标签",
+      "kind": "chip",
+      "refersTo": "status-blue",
+      "description": "用文字和底色同时标明当前状态。",
+      "html": "<div class=\"ds-status-examples\"><span class=\"ds-status ds-status-blue\">配送中</span><span class=\"ds-status ds-status-amber\">待确认</span><span class=\"ds-status ds-status-green\">已完成</span><span class=\"ds-status ds-status-neutral\">已取消</span></div>",
+      "css": ".ds-status-examples { display: flex; flex-wrap: wrap; gap: 6px; }\n.ds-status { display: inline-block; padding: 5px 10px; border-radius: 999px; font: 700 11px/1.25 -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; }\n.ds-status-blue { background: var(--blue-soft, #E7F0F9); color: var(--blue, #235B88); }\n.ds-status-amber { background: var(--amber-soft, #FFF0D9); color: var(--amber, #845113); }\n.ds-status-green { background: var(--green-soft, #E8F4EA); color: var(--green, #256A38); }\n.ds-status-neutral { background: #EAEAEA; color: var(--ink, #424242); }"
+    },
+    {
+      "name": "订单卡片",
+      "kind": "card",
+      "refersTo": "task-card",
+      "description": "同一张卡片展示状态、时间、订单摘要和履约进度。",
+      "html": "<article class=\"ds-task-card\"><div class=\"ds-task-status\"><span class=\"ds-status ds-status-blue\">配送中</span><time class=\"ds-task-date\">11月14日 04:31</time></div><div class=\"ds-task-body\"><strong class=\"ds-task-title\">代取一件快递</strong><span class=\"ds-task-copy\">物品已经取到，正在送往约定地点。</span></div><div class=\"ds-task-progress\"><div class=\"ds-task-track\" role=\"progressbar\" aria-label=\"履约进度\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-valuenow=\"60\"><div class=\"ds-task-progress-value\"></div></div><span class=\"ds-task-date\">60%</span></div></article>",
+      "css": ".ds-task-card { background: var(--paper, #FDFDFD); color: var(--ink, #424242); border-radius: 15px; box-shadow: var(--shadow, 0 2px 4px rgba(28, 25, 25, .08)); font-family: -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; }\n.ds-task-card { padding: 14px; }\n.ds-task-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n.ds-status { display: inline-block; padding: 5px 10px; border-radius: 999px; font: 700 11px/1.25 -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; }\n.ds-status-blue { background: var(--blue-soft, #E7F0F9); color: var(--blue, #235B88); }\n.ds-task-date { color: var(--text-quiet, #6B6B6B); font-size: 11px; line-height: 1.4; }\n.ds-task-body { margin-top: 8px; margin-bottom: 13px; }\n.ds-task-title { display: block; margin-bottom: 5px; font-size: 20px; line-height: 1.3; font-weight: 750; overflow-wrap: anywhere; }\n.ds-task-copy { display: block; font-size: 12px; line-height: 1.45; color: var(--text-secondary, #5D5D5D); }\n.ds-task-progress { display: flex; align-items: center; gap: 10px; margin-bottom: 11px; }\n.ds-task-track { flex: 1; height: 5px; border-radius: 4px; overflow: hidden; background: #E7E7E7; }\n.ds-task-progress-value { height: 100%; width: 60%; background: var(--green, #256A38); }"
+    },
+    {
+      "name": "三栏底部导航",
+      "kind": "nav",
+      "refersTo": "tab-bar",
+      "description": "图标、文字和红色顶部短线共同标记当前页。",
+      "html": "<nav class=\"ds-tab-bar\" aria-label=\"底部导航\"><button type=\"button\" class=\"ds-tab ds-tab-current\" aria-current=\"page\"><svg aria-hidden=\"true\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M2.5 10.1 12 2.8l9.5 7.3-1.4 1.8-1.1-.8v8.6a1.5 1.5 0 0 1-1.5 1.5h-3.7v-6.5h-3.6v6.5H6.5A1.5 1.5 0 0 1 5 19.7v-8.6l-1.1.8z\" fill=\"currentColor\"/></svg><span>首页</span></button><button type=\"button\" class=\"ds-tab\"><svg aria-hidden=\"true\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4.7 6.7 17 3.5a1.8 1.8 0 0 1 2.2 1.8v1.6H5a2.3 2.3 0 0 0-2.2 2.3v8.7A2.3 2.3 0 0 0 5 20.2h14a2.3 2.3 0 0 0 2.2-2.3V9.3A2.3 2.3 0 0 0 19 7H4.7zm11.8 5.1h2.6v3.4h-2.6a1.7 1.7 0 0 1 0-3.4z\" fill=\"currentColor\" fill-rule=\"evenodd\"/></svg><span>钱包</span></button><button type=\"button\" class=\"ds-tab\"><svg aria-hidden=\"true\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"7.2\" r=\"4\" fill=\"currentColor\"/><path d=\"M4.2 19.3c0-3.5 3.6-6 7.8-6s7.8 2.5 7.8 6c0 1.2-1 1.6-2 1.6H6.2c-1 0-2-.4-2-1.6z\" fill=\"currentColor\"/></svg><span>我的</span></button></nav>",
+      "css": ".ds-tab-bar { display: flex; max-width: 460px; margin: 0 auto; padding: 0 5.4% env(safe-area-inset-bottom); border-radius: 21px 21px 0 0; background: #FFFFFF; box-shadow: 0 -1px 3px rgba(25, 20, 20, .08); }\n.ds-tab { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 5px; min-height: 63px; padding: 0; border: 0; background: transparent; color: var(--ink, #424242); font: 13px -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; }\n.ds-tab svg { width: 20px; height: 20px; color: #434343; }\n.ds-tab-current svg { color: var(--brand-text, #B8203C); }\n.ds-tab-current { color: var(--brand-text, #B8203C); }\n.ds-tab-current::before { content: \"\"; position: absolute; top: 0; left: 13%; right: 13%; height: 2px; border-radius: 2px; background: var(--brand, #D12A48); }\n@media (min-width: 460px) { .ds-tab-bar { padding-left: 21px; padding-right: 21px; } }\n.ds-tab { transition: opacity .15s ease; }\n.ds-tab:active { opacity: .72; }\n.ds-tab:disabled { opacity: .55; }\n.ds-tab:focus-visible { outline: 2px solid var(--brand-text, #B8203C); outline-offset: 2px; }\n@media (prefers-reduced-motion: reduce) { .ds-tab { transition: none; } }"
+    },
+    {
+      "name": "新建任务卡",
+      "kind": "custom",
+      "refersTo": "new-task-card",
+      "description": "近白卡片左侧是动作名称，右侧是红底加号。",
+      "html": "<button type=\"button\" class=\"ds-new-task\"><span>新建任务</span><span class=\"ds-new-task-icon\"><svg aria-hidden=\"true\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 4.7v14.6M4.7 12h14.6\"/></svg></span></button>",
+      "css": ".ds-new-task { background: var(--paper, #FDFDFD); color: var(--ink, #424242); border-radius: 15px; box-shadow: var(--shadow, 0 2px 4px rgba(28, 25, 25, .08)); font-family: -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; }\n.ds-new-task { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 63px; padding: 9px 13px 9px 15px; border: 0; font-size: 15px; font-weight: 700; text-align: left; }\n.ds-new-task-icon { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 11px; background: var(--brand, #D12A48); color: #FFFFFF; }\n.ds-new-task-icon svg { width: 30px; height: 30px; }\n.ds-new-task { transition: opacity .15s ease; }\n.ds-new-task:active { opacity: .72; }\n.ds-new-task:disabled { opacity: .55; }\n.ds-new-task:focus-visible { outline: 2px solid var(--brand-text, #B8203C); outline-offset: 2px; }\n@media (prefers-reduced-motion: reduce) { .ds-new-task { transition: none; } }"
+    }
+  ],
+  "narrative": {
+    "overview": "页面沿用参考手机界面的灰底、近白卡片和三栏底部导航。首页用两行深灰标题引出操作。发单和接单工作台共享卡片、表单和状态样式。\n\n任务内容以简体中文呈现，金额使用人民币。分类使用独立生成的插图，导航和操作图标源自手绘 SVG。",
+    "dos": [
+      "用明确的中文动作名标注按钮，图标与文字一起说明操作。",
+      "在状态标签和进度旁保留可读文字，长标题与地址在卡片内换行。",
+      "沿用独立的分类插图和手绘图标源文件。小程序静态图标使用由同一 SVG 生成的 PNG。"
+    ]
+  }
+}

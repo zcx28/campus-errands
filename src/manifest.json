@@ -1,0 +1,15 @@
+{
+  "name": "深易拿 · 校园代拿",
+  "appid": "",
+  "description": "单校园快递与外卖代拿",
+  "versionName": "0.1.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "vueVersion": "3",
+  "mp-weixin": {
+    "appid": "touristappid",
+    "setting": { "urlCheck": false },
+    "usingComponents": true
+  },
+  "h5": { "router": { "mode": "hash" } }
+}
