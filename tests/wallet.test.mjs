@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from '../server/index.mjs'
+import { openStore } from '../server/store.mjs'
 
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWMwdgn9DwADRgHMzSX+5QAAAABJRU5ErkJggg==', 'base64')
 
@@ -119,7 +120,7 @@ async function fixture(t, settings = {}) {
       ...Object.fromEntries(response.headers), ...(corrupt ? { 'wechatpay-signature': 'WECHATPAY/SIGNTEST/invalid' } : {})
     })
   }
-  return { api, act, complete, notice, owner, rider, transfers, trades, requests, channel, env, stamp,
+  return { api, act, complete, notice, owner, rider, transfers, trades, requests, channel, env, stamp, filename: join(directory, 'live.sqlite'),
     advance(ms) { clock += ms }, async restart() { await close(); await start() } }
 }
 
@@ -299,4 +300,25 @@ test('an old reserved order without a payment switches to the wallet atomically 
   assert.equal(f.trades.size, 1)
   assert.equal(f.requests.filter(row => row.path === '/v3/pay/transactions/jsapi').length, 1)
   assert.equal(f.requests.some(row => row.path.includes('profitsharing')), false)
+})
+
+test('an older withdrawal lacking its client key recovers that key only for its exact original request', async t => {
+  const f = await fixture(t)
+  await f.complete()
+  const body = { requestId: 'original-client-key', consent: true }
+  const first = await f.api('/wallet/withdrawals', f.rider, body)
+  const channel = f.transfers.get(first.data.withdrawal.id)
+  assert.equal((await f.notice(channel, { state: 'SUCCESS' })).status, 204)
+  // Model the persisted format before client request keys were returned; only this disposable fixture is changed.
+  const store = openStore(f.filename), scope = 'live:' + f.env.WECHAT_APP_ID
+  const prior = store.get(scope, 'withdrawal', first.data.withdrawal.id)
+  delete prior.requestId
+  store.set(scope, 'withdrawal', prior.id, prior)
+  store.close()
+  await f.complete()
+  const restored = await f.api('/wallet/withdrawals', f.rider, body)
+  assert.equal(restored.data.withdrawal.id, prior.id)
+  assert.equal(restored.data.withdrawal.requestId, 'original-client-key')
+  assert.equal(restored.data.earningsWallet.availableFen, 90)
+  assert.equal(f.transfers.size, 1)
 })

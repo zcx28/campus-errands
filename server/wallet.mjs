@@ -131,7 +131,11 @@ export function createWallet(store, { mode, now, gateway, liveScope }) {
     const id = createHash('sha256').update(actor.id + ':' + input.requestId).digest('hex').slice(0, 32)
     const record = store.transaction(() => {
       const prior = lookup(actor.scope, id)
-      if (prior) return prior
+      if (prior) {
+        requireThat(prior.actorId === actor.id && (!prior.requestId || prior.requestId === input.requestId),
+          409, 'WITHDRAWAL_MISMATCH', '原提现请求不一致，请核对记录')
+        return prior.requestId ? prior : store.set(actor.scope, 'withdrawal', id, { ...prior, requestId: input.requestId })
+      }
       const pending = store.list(actor.scope, 'withdrawal').find(row => row.actorId === actor.id && !terminal.has(row.status))
       if (pending) return pending
       requireThat(mode === 'preview' || gateway?.transfersReady && actor.openId,
