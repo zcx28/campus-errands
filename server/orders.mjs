@@ -20,7 +20,7 @@ function field(value, label, max, required = false) {
   return text
 }
 
-export function createOrders(store, { now, mode, gateway, liveScope, runnerByActor, points, onChange, acceptanceOnly = false }) {
+export function createOrders(store, { now, mode, gateway, liveScope, runnerByActor, points, wallet, onChange, acceptanceOnly = false }) {
   const queue = new Map()
   const lookup = (scope, id) => store.get(scope, 'order', id)
   const save = (scope, order) => {
@@ -66,7 +66,8 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       const companyFen = Math.floor(feeFen / 10)
       const allocation = mode === 'preview' || gateway?.direct
         ? { rule: 'running-fee-10pct-v1', companyFen, runnerFen: feeFen - companyFen } : undefined
-      if (gateway?.direct && gateway.ready) gateway.assertAllocation({ feeFen, allocation })
+      const settlementMode = wallet ? 'wallet' : undefined
+      if (gateway?.direct && gateway.ready) gateway.assertAllocation({ feeFen, allocation, settlementMode })
       if (!Number.isSafeInteger(dueAt) || dueAt < now() + minute || dueAt > now() + 7 * 24 * 60 * minute) {
         throw invalid('请选择未来七天内的送达时间')
       }
@@ -89,7 +90,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
         throw invalid('请选择服务范围内的取送点位')
       }
       return save(actor.scope, {
-        id, ownerId: actor.id, ownerName: actor.name, kind, campus, area, feeFen, dueAt, allocation,
+        id, ownerId: actor.id, ownerName: actor.name, kind, campus, area, feeFen, dueAt, allocation, settlementMode,
         ...(acceptance ? { acceptanceActorId: actor.id } : {}),
         title: field(input.title, '任务标题', 30, true), note: field(input.note, '备注', 300),
         pickup, destination, contact,
@@ -159,6 +160,8 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   function settlementView(order) {
     const item = order.settlement
     if (!item) return undefined
+    if (item.mode === 'wallet') return { mode: 'wallet', status: 'credited', runnerFen: order.allocation.runnerFen,
+      companyFen: order.allocation.companyFen, createdAt: item.createdAt }
     return { status: item.status, runnerFen: order.allocation.runnerFen, companyFen: order.allocation.companyFen,
       settlementDeductionFen: item.settlementDeductionFen ?? item.channelFeeFen,
       withdrawUntil: item.withdrawUntil, requestedAt: item.consentAt, paidAt: item.paidAt, reason: item.reason,
@@ -261,6 +264,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
         requireThat(eligible(actor, current), 403, 'RUNNER_INELIGIBLE', '当前身份无法锁定这个任务')
         if (current.stage !== 'matching' || current.dueAt <= now() + minute) throw conflict()
         return moved(current, 'reserved', {
+          ...(wallet && !current.payment ? { settlementMode: 'wallet' } : {}),
           runnerId: actor.id, runnerName: actor.name,
           recipient: mode === 'preview' ? { displayName: actor.name } : gateway.direct
             ? { openId: actor.openId, displayName: actor.name } : actor.merchant,
@@ -281,6 +285,11 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       }
       if (operation === 'confirm' && owner) {
         if (current.stage === 'completed') return current
+        if (current.stage === 'delivered' && current.settlementMode === 'wallet') {
+          requireThat(wallet, 503, 'WALLET_UNAVAILABLE', '收益钱包暂不可用')
+          wallet.credit(actor.scope, current)
+          return moved(current, 'completed', { settlement: { mode: 'wallet', status: 'credited', createdAt: now() } })
+        }
         if (current.stage === 'delivered') return moved(current, 'completed', current.allocation ? {
           settlement: { status: 'available', createdAt: now(), withdrawUntil: current.payment.paidAt + 29 * day,
             outOrderNo: 'split_' + current.payment.id, company: { status: 'held', outOrderNo: 'finish_' + current.payment.id } }
@@ -510,6 +519,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     return serialize(actor.scope, id, async () => {
       if (['withdraw', 'settlement'].includes(operation)) {
         let order = expire(actor.scope, id)
+        requireThat(order?.settlement?.mode !== 'wallet', 409, 'WALLET_WITHDRAW_ONLY', '收益已计入钱包，请从钱包余额提现')
         requireThat(order && (operation === 'withdraw' ? actor.role !== 'sender' && order.runnerId === actor.id : belongs(actor, order)),
           404, 'ORDER_NOT_FOUND', '找不到该任务')
         requireThat(order.stage === 'completed' && order.payment?.status === 'paid' && order.settlement &&

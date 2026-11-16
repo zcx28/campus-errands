@@ -4,8 +4,10 @@ import { ApiError, requireThat } from './errors.mjs'
 
 const apiOrigins = ['https://api.mch.weixin.qq.com', 'https://api2.mch.weixin.qq.com']
 const refundPath = '/v3/refund/domestic/refunds'
+const transferPath = '/v3/fund-app/mch-transfer/transfer-bills'
+const transferStates = new Set(['ACCEPTED', 'PROCESSING', 'WAIT_USER_CONFIRM', 'TRANSFERING', 'SUCCESS', 'FAIL', 'CANCELING', 'CANCELLED'])
 const signatureWindow = 5 * 60_000
-export const notices = { payment: '/api/wechat/pay-notify', refund: '/api/wechat/refund-notify' }
+export const notices = { payment: '/api/wechat/pay-notify', refund: '/api/wechat/refund-notify', transfer: '/api/wechat/transfer-notify' }
 
 const config = (condition, name) => {
   if (!condition) throw new Error('微信支付配置无效：' + name)
@@ -25,8 +27,9 @@ function json(raw) {
 
 export function createWechatPay({ env, now, request = fetch }) {
   if (!env.CAMPUS_WECHAT_PAY) return null
-  config(['partner_v3', 'direct_v3'].includes(env.CAMPUS_WECHAT_PAY), 'CAMPUS_WECHAT_PAY')
-  const direct = env.CAMPUS_WECHAT_PAY === 'direct_v3'
+  config(['partner_v3', 'direct_v3', 'direct_wallet_v3'].includes(env.CAMPUS_WECHAT_PAY), 'CAMPUS_WECHAT_PAY')
+  const wallet = env.CAMPUS_WECHAT_PAY === 'direct_wallet_v3'
+  const direct = wallet || env.CAMPUS_WECHAT_PAY === 'direct_v3'
   const tradePath = '/v3/pay/' + (direct ? '' : 'partner/') + 'transactions/out-trade-no/'
   const appId = env.WECHAT_APP_ID
   const mchId = direct ? env.WECHAT_PAY_MCH_ID : env.WECHAT_PAY_SP_MCH_ID
@@ -51,14 +54,15 @@ export function createWechatPay({ env, now, request = fetch }) {
   const account = direct ? { appId, mchId } : { appId, spMchId }
   const maxBps = Number(env.CAMPUS_PROFIT_SHARING_MAX_BPS || 0)
   config(!direct || (Number.isSafeInteger(maxBps) && maxBps >= 0 && maxBps <= 10000), 'CAMPUS_PROFIT_SHARING_MAX_BPS')
-  const ready = !direct || (env.CAMPUS_PAYMENTS_ENABLED === 'true' && maxBps >= 9000)
+  const transfersReady = wallet && env.CAMPUS_TRANSFERS_ENABLED === 'true' && env.CAMPUS_TRANSFER_SCENE_ID === '1005'
+  const ready = !direct || (env.CAMPUS_PAYMENTS_ENABLED === 'true' && (wallet ? transfersReady : maxBps >= 9000))
   function assertAllocation(order) {
     if (!direct) return
     const { companyFen, runnerFen } = order.allocation || {}
     verified(Number.isSafeInteger(order.feeFen) && order.feeFen >= 1 && order.feeFen <= 10000 &&
       Number.isSafeInteger(companyFen) && companyFen >= 0 && Number.isSafeInteger(runnerFen) &&
       runnerFen > 0 && companyFen + runnerFen === order.feeFen)
-    requireThat(runnerFen <= Math.floor(order.feeFen * maxBps / 10000), 400,
+    requireThat(wallet && order.settlementMode === 'wallet' || runnerFen <= Math.floor(order.feeFen * maxBps / 10000), 400,
       'FEE_UNSUPPORTED', '当前微信分账比例无法覆盖这个金额，请使用整角跑腿费')
   }
   const timestamp = () => String(Math.floor(now() / 1000))
@@ -109,8 +113,8 @@ export function createWechatPay({ env, now, request = fetch }) {
       const requestId = response.headers.get('request-id') || ''
       const route = path.split('?')[0].replace(/\/(?:[\da-f]{20,64}|(?:split|finish)_[\da-f]{32})(?=\/|$)/g, '/{id}')
       const safeId = value => /^[\w|*@-]{1,64}$/.test(value || '') ? value : undefined
-      const businessId = safeId(data?.out_trade_no || data?.out_refund_no || data?.out_order_no ||
-        path.match(/\/(?:out-trade-no|refunds|orders)\/([\w|*@-]+)(?:\/close)?(?:\?|$)/)?.[1])
+      const businessId = safeId(data?.out_trade_no || data?.out_refund_no || data?.out_order_no || data?.out_bill_no ||
+        path.match(/\/(?:out-trade-no|out-bill-no|refunds|orders)\/([\w|*@-]+)(?:\/close)?(?:\?|$)/)?.[1])
       const transactionId = safeId(data?.transaction_id || new URL(path, origin).searchParams.get('transaction_id') ||
         path.match(/\/transactions\/([\w-]+)\/amounts/)?.[1])
       try {
@@ -189,9 +193,10 @@ export function createWechatPay({ env, now, request = fetch }) {
     const envelope = json(raw)
     const resource = envelope.resource
     const payment = event === 'payment'
+    const transfer = event === 'transfer'
     verified(envelope.resource_type === 'encrypt-resource' && resource?.algorithm === 'AEAD_AES_256_GCM' &&
-      resource.original_type === (payment ? 'transaction' : 'refund') &&
-      (payment ? envelope.event_type === 'TRANSACTION.SUCCESS'
+      resource.original_type === (transfer ? 'mch_payment' : payment ? 'transaction' : 'refund') &&
+      (transfer ? envelope.event_type === 'MCHTRANSFER.BILL.FINISHED' : payment ? envelope.event_type === 'TRANSACTION.SUCCESS'
         : ['REFUND.SUCCESS', 'REFUND.CLOSED', 'REFUND.ABNORMAL'].includes(envelope.event_type)) &&
       typeof resource.nonce === 'string' && Buffer.byteLength(resource.nonce) === 12 &&
       typeof resource.ciphertext === 'string' &&
@@ -206,9 +211,10 @@ export function createWechatPay({ env, now, request = fetch }) {
     } catch {
       throw new ApiError(400, 'PAYMENT_VERIFICATION_FAILED', '微信支付通知无法解密')
     }
-    verified(/^[\da-f]{32}$/.test(data.out_trade_no || '') &&
-      (payment ? data.trade_state === 'SUCCESS' : envelope.event_type === 'REFUND.' + data.refund_status))
-    return { tradeNo: data.out_trade_no, data }
+    verified(/^[\da-f]{32}$/.test((transfer ? data.out_bill_no : data.out_trade_no) || '') &&
+      (transfer ? ['SUCCESS', 'FAIL', 'CANCELLED'].includes(data.state)
+        : payment ? data.trade_state === 'SUCCESS' : envelope.event_type === 'REFUND.' + data.refund_status))
+    return { tradeNo: transfer ? data.out_bill_no : data.out_trade_no, data }
   }
 
   async function query(order) {
@@ -246,9 +252,52 @@ export function createWechatPay({ env, now, request = fetch }) {
       ...(receiver.result === 'CLOSED' ? { channelReason: String(receiver.fail_reason || 'CLOSED').slice(0, 80) } : {}) }
   }
 
+  function transferBinding(record) {
+    verified(wallet && record?.account?.appId === appId && record.account.mchId === mchId &&
+      /^[\da-f]{32}$/.test(record.id || '') && /^[\w-]{1,64}$/.test(record.openId || '') &&
+      Number.isSafeInteger(record.amountFen) && record.amountFen >= 10 && record.amountFen <= 20000)
+  }
+
+  function transferBody(record) {
+    transferBinding(record)
+    return { appid: appId, out_bill_no: record.id, transfer_scene_id: '1005', openid: record.openId,
+      transfer_amount: record.amountFen, transfer_remark: '校园跑腿服务收益提现', notify_url: noticeUrl(notices.transfer),
+      transfer_scene_report_infos: [{ info_type: '岗位类型', info_content: '跑腿接单员' },
+        { info_type: '报酬说明', info_content: '已完成跑腿订单服务报酬' }] }
+  }
+
+  function validateTransfer(expected, record, source = 'query') {
+    transferBinding(expected)
+    const at = Date.parse(record?.update_time || record?.create_time)
+    verified(record?.out_bill_no === expected.id && /^[\w-]{1,64}$/.test(record.transfer_bill_no || '') &&
+      (!expected.providerId || expected.providerId === record.transfer_bill_no) && transferStates.has(record.state) &&
+      Number.isFinite(at) && at > 0 && at <= now())
+    if (source !== 'create') verified(record.mch_id === mchId && record.transfer_amount === expected.amountFen &&
+      record.openid === expected.openId && (source === 'notice' || record.appid === appId))
+    if (source === 'create' && record.state === 'WAIT_USER_CONFIRM') verified(
+      typeof record.package_info === 'string' && record.package_info.length > 0 && record.package_info.length <= 1024)
+    return { id: expected.id, providerId: record.transfer_bill_no, state: record.state, updatedAt: at,
+      confirmed: source !== 'create', ...(source === 'create' && record.state === 'WAIT_USER_CONFIRM' ? { packageInfo: record.package_info } : {}) }
+  }
+
   return {
-    account, direct, ready, assertAllocation, decodeNotice, validateTrade, validateRefund, query,
-    requestSigned: call, verifySignature,
+    account, direct, wallet, ready, transfersReady, assertAllocation, decodeNotice, validateTrade, validateRefund, query,
+    requestSigned: call, verifySignature, transferBody, validateTransfer,
+    async queryTransfer(record) {
+      transferBinding(record)
+      const proof = await call('GET', transferPath + '/out-bill-no/' + record.id, undefined, 'NOT_FOUND')
+      return proof ? validateTransfer(record, proof) : null
+    },
+    async transfer(record) {
+      requireThat(transfersReady, 503, 'TRANSFER_NOT_READY', '当前微信零钱提现尚未开放')
+      transferBinding(record)
+      const body = record.request
+      verified(body?.appid === appId && body.out_bill_no === record.id && body.openid === record.openId &&
+        body.transfer_amount === record.amountFen && body.transfer_scene_id === '1005' && !body.user_name &&
+        typeof body.notify_url === 'string' && body.notify_url.startsWith('https://') &&
+        Array.isArray(body.transfer_scene_report_infos) && body.transfer_scene_report_infos.length === 2)
+      return validateTransfer(record, await call('POST', transferPath, body), 'create')
+    },
     async remaining(order) {
       const { transactionId } = sharingBinding(order)
       const record = await call('GET', '/v3/profitsharing/transactions/' + transactionId + '/amounts')
@@ -287,11 +336,12 @@ export function createWechatPay({ env, now, request = fetch }) {
       return validateSharing(order, record, true)
     },
     async create(order) {
-      requireThat(ready, 503, 'PAYMENT_NOT_READY', '微信分账比例尚未核验，暂不可付款')
+      requireThat(ready, 503, 'PAYMENT_NOT_READY', '微信收款和收益提现尚未就绪，暂不可付款')
+      requireThat(!direct || wallet === (order.settlementMode === 'wallet'), 409, 'PAYMENT_MODE_MISMATCH', '请重新匹配后付款')
       assertAllocation(order)
       const { payment, subMchId } = binding(order)
       const record = await call('POST', '/v3/pay/' + (direct ? '' : 'partner/') + 'transactions/jsapi', {
-        ...(direct ? { appid: appId, mchid: mchId, settle_info: { profit_sharing: true } }
+        ...(direct ? { appid: appId, mchid: mchId, ...(!wallet ? { settle_info: { profit_sharing: true } } : {}) }
           : { sp_appid: appId, sp_mchid: spMchId, sub_mchid: subMchId }),
         description: order.kind === 'parcel' ? '校园代取快递跑腿费' : '校园帮取外卖跑腿费',
         out_trade_no: payment.id,

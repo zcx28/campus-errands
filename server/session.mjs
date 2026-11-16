@@ -24,7 +24,7 @@ export function createSessions(store, { mode, env, now, request = fetch }) {
   function runnerByActor(id) {
     const person = store.get(liveScope, 'account', id)
     const config = person && Object.hasOwn(runners, person.openId) ? runners[person.openId] : null
-    const openRunner = env.CAMPUS_WECHAT_PAY === 'direct_v3' && env.CAMPUS_OPEN_RUNNERS === 'true' &&
+    const openRunner = ['direct_v3', 'direct_wallet_v3'].includes(env.CAMPUS_WECHAT_PAY) && env.CAMPUS_OPEN_RUNNERS === 'true' &&
       config?.approved !== false && person?.openId
     if (config?.approved !== true && !openRunner) return null
     const merchant = config?.payEnabled === true && typeof config.subMchId === 'string' &&

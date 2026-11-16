@@ -179,9 +179,10 @@ function copyAccount() {
 
       <view v-else-if="section === 'payment'" class="card pad-card">
         <view class="row"><Icon name="wechat" :size="24" /><text class="strong">按单微信支付</text></view>
-        <text v-if="mode === 'live' && dashboard && !dashboard.paymentAvailable" class="block field-error">当前收款未开放，分账权限核验完成后开启。</text>
+        <text v-if="mode === 'live' && dashboard && !dashboard.paymentAvailable" class="block field-error">当前收款未开放，支付与收益提现核验完成后开启。</text>
         <text class="block muted prose">任务匹配后向平台商户支付跑腿费。确认送达后，接单员可在钱包领取90%收益，平台收取10%服务费；不足1分的服务费舍去，余数归接单员。微信支付手续费由公司承担。</text>
-        <text class="block muted prose">收益按订单分账到本人微信零钱，请在页面标明的期限前领取。逾期或渠道异常的应付收益保留并转人工核对；取消退款原路退回，接单后请提交问题反馈。</text>
+        <text v-if="dashboard?.earningsWallet" class="block muted prose">收益累计到钱包后可申请提现，通过微信商家转账到本人微信零钱。请在微信官方页面确认收款；未确认、处理中或网络异常的提现会保留并核对原单。不提供充值、用户互转或余额下单；接单后遇到问题请提交反馈。</text>
+        <text v-else class="block muted prose">历史收益仍按原订单通道领取，异常应付收益保留并转人工核对。取消退款原路退回，接单后请提交问题反馈。</text>
         <text v-if="mode === 'preview'" class="block small muted prose">当前为演示模式，付款和退款只用于验证流程。</text>
         <view v-if="acceptanceBuild && identity" class="divide stack payment-acceptance">
           <text class="strong">本人1元支付验收</text>

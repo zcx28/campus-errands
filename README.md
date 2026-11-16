@@ -38,18 +38,19 @@ node tests/browser-smoke.mjs
 
 深易拿后台已开通生效模板「订单状态更新提醒」，并通过微信 `gettemplate` 接口核对名称及四个字段。公开配置见 [`.env.example`](.env.example)：`thing6=title`、`phrase3=status`、`time8=time`、`amount4=fee`。手机上的真实订阅授权和消息送达尚待验收；正式微信登录及支付、退款也需分别联调。
 
-## 正式收款联调
+## 收益钱包与真实提现
 
-本轮采用已有公司普通商户的[小程序支付](https://pay.weixin.qq.com/doc/v3/merchant/4012791897)和[普通分账](https://pay.weixin.qq.com/doc/v3/merchant/4012524936)，APIv3与微信支付公钥验签。先锁定接单员，公司收款后由接单员正式接单；发单人确认送达后产生可领取收益。跑腿费10%为公司服务收入（不足1分舍去），余数归接单员。手续费从原订单扣，全部由公司承担：100分订单骑手固定90分，公司服务收入10分，净入账为余款，例如手续费1分时净入账9分。商品垫付款不在本版范围。既有`partner_v3`子商户直收模式保留。
+当前方案为普通直连小程序支付、站内收益钱包及APIv3商家转账（佣金报酬、用户确认收款模式），沿用现有微信支付公钥验签。新订单不使用分账标记，也不需要90%外分额度。确认送达时，订单完成与唯一收入流水在同一SQLite事务中落库，骑手可累计多单收益后提现。公司毛收入为跑腿费10%（不足1分舍去），余数归骑手；微信收单手续费由公司承担。100分订单记骑手90分、公司毛收入10分，实际净收益须再扣费用。
 
-- 根据 [`.env.example`](.env.example) 设置 `CAMPUS_WECHAT_PAY=direct_v3`、商户号、微信登录与密钥文件；私密值仅放服务端。`CAMPUS_POINTS_JSON` 配置真实点位。使用单个后端进程、专用持久SQLite和独立数据目录，勿与旧商城共用数据库。
-- **开收款前核实实际最高分账比例**：`CAMPUS_PROFIT_SHARING_MAX_BPS`记录后台已获准的比例，9000代表90%；修改配置不会授予微信权限。核实前保持`CAMPUS_PAYMENTS_ENABLED=false`。仅90%上限时，部分带尾分金额不够覆盖骑手份额，服务端在付款前拒绝并提示使用整角金额。
-- `CAMPUS_OPEN_RUNNERS=true`允许真实微信注册用户接他人订单，`CAMPUS_RUNNERS_JSON`内`approved:false`可停用；只给已核验本人OpenID配置`approved:true,acceptance:true`。体验构建开启`VITE_CAMPUS_ACCEPTANCE=true`后，在「钱包→微信支付」复制账户编号供运营核验，核验后打开服务端生成的私有100分验收单。其他账号不能查看/领取；客户端传测试标记无效。普通构建隐藏入口，后端权限仍独立校验。
-- 首笔验收部署使用`CAMPUS_ACCEPTANCE_ONLY=true`，服务端只允许该本人专用单收款，普通订单无法锁定或付款；验收通过并完成真实点位配置后，运营再开放普通订单。
-- 真机构建令`CAMPUS_WECHAT_APP_ID`等于实际AppID、`VITE_CAMPUS_API_ORIGIN`等于校园HTTPS API前缀（例如`https://api.example/campus`）。`WECHAT_PAY_NOTIFY_ORIGIN`使用相同前缀，支付/退款通知最终为`/campus/api/wechat/pay-notify`和`/campus/api/wechat/refund-notify`，须落入保存该原单的后端。
-- 领取按原支付单分账，个人成功后才单独解冻公司净额；固定两种不同原单号，超时/重启先查询，不重复出款。渠道未结算时保留处理中并定时补查。原订单默认冻结30天，本版留一天人工缓冲；超过线上期限或渠道失败仍保留应付收入，运营人工核对。平台不提供充值或长期余额消费。
-- 最终核对用户实付100分、微信个人90分成功明细及零钱账单、公司净额解冻回执与实际手续费账单。原单剩余资金差额需与微信账单复核。仍需核实本小程序的发货管理与结算周期，不能承诺当日到账；真实支付、退款、个人到账和公司结算未验收时保持“未完成”。
-- 本轮44项测试、独立复审、真实echo、隔离部署与版本上传的证据及未完成项见[支付验收记录](wxpay-docs/代码质量检测报告.md)。当前商户无法设到90%，真实收款仍关闭；备域预热、日账单自动对账及可用性保障也未作为正式上线通过。
-- 问题反馈由有权限的后端主机操作者处理：`node --env-file=.env scripts/feedback.mjs list` 查看待处理记录，`node --env-file=.env scripts/feedback.mjs set <订单号> <反馈号> 已处理` 更新订单里的状态。真实退款异常依微信商户平台核实。
+- 按[`.env.example`](.env.example)配置`CAMPUS_WECHAT_PAY=direct_wallet_v3`及现有服务端凭据。`CAMPUS_TRANSFER_SCENE_ID=1005`只能记录真实已获准场景。`CAMPUS_TRANSFERS_ENABLED`控制新提现、`CAMPUS_PAYMENTS_ENABLED`控制新收款；权限、实际出口IP白名单和运营资金未核实前保持关闭。已存在提现的查单与通知持续收敛。
+- 公司订单款进入基本账户；商家转账从银行卡充值的运营账户出资。二者不直接互转，公司须安排周转资金。运营账户开通与商家转账开通分别核实；普通直连余额查询接口适用性未证实，不使用服务商/收付通余额接口错误推断余额。
+- 钱包不支持充值、互转或余额下单。首版每次提取当前可用收益，最低0.10元、单次最多200元，其余收益保留；实际商户额度更严时按渠道结果处理。用户需在微信官方页面确认收款，`wx.requestMerchantTransfer`的前端成功不表示到账。
+- 提现先持久化冻结与完整原请求、固定单号，再调用渠道。网络未知、前端取消、本地24小时到期均不释放；只有可信`SUCCESS`记已付，可信`FAIL/CANCELLED`冲正一次。48小时内可原单原参恢复创建，之后继续查询或人工核对；29天后保留冻结金额转资金账单人工核对。
+- 普通订单禁止自接。仅已核验本人OpenID配置`approved:true,acceptance:true`和服务端私有100分单可以自接。首笔保持`CAMPUS_ACCEPTANCE_ONLY=true`、`CAMPUS_OPEN_RUNNERS=false`，保留旧商城服务、独立SQLite与`/campus`路由。历史已付款分账订单保留原通道，不重复记入新钱包；无支付的匹配订单锁定时采用新钱包模式。
+- 真机构建配置实际`CAMPUS_WECHAT_APP_ID`、校园HTTPS`VITE_CAMPUS_API_ORIGIN`与`VITE_CAMPUS_ACCEPTANCE=true`。`WECHAT_PAY_NOTIFY_ORIGIN`含相同路径前缀，新增提现通知`/campus/api/wechat/transfer-notify`，支付与退款通知保持原路径。
+- 后端提供`POST /api/wallet/withdrawals`，以持久`requestId`和明确`consent:true`发起；金额和收款人由服务端确定，不采信客户端覆盖。`POST /api/wallet/withdrawals/<id>/refresh`只允许本人查询。账户合计、原订单流水及提现记录由dashboard返回，客户端不直接改余额。
+- 验收须真实核对：用户付100分→服务确认→钱包增加90分→本人微信零钱实际收到90分；公司毛收入、手续费、应付与已付和渠道账单一致。模拟、上传成功或微信“受理”不算真实到账。正式全量上线前仍需补足日账单自动对账与可用性保障。
+- [新钱包改造说明](wxpay-docs/虚拟钱包改造说明.md)记录已确认范围；[旧分账验收记录](wxpay-docs/代码质量检测报告.md)仅为历史方案证据。旧`direct_v3`和`partner_v3`保留用于既有通道记录。
+- 问题反馈由有权限的主机操作者用`node --env-file=.env scripts/feedback.mjs list`及`set <订单号> <反馈号> 已处理`核对处理；真实退款异常依微信商户平台核实。
 
 收藏、常用地址和周期模板当前保存在本机。周期模板用于再次预填发单。界面设计及对应样式见 [DESIGN.md](DESIGN.md)。

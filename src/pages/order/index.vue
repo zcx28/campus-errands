@@ -236,11 +236,12 @@ async function previewPickup() {
           <text class="strong">接单员收益 · {{ incomeLabels[order.settlement.status] }}</text>
           <text class="block money">{{ money(order.settlement.runnerFen) }}</text>
           <text v-if="order.settlement.reason" class="small muted">{{ order.settlement.reason }}</text>
+          <text v-if="order.settlement.mode === 'wallet'" class="small muted">已计入接单员收益钱包，可累计后提现。平台服务收入 {{ money(order.settlement.companyFen) }}，微信手续费由公司承担。</text>
           <text v-if="order.settlement.status === 'available'" class="small muted">请在 {{ dateText(order.settlement.withdrawUntil) }} 前到钱包领取；逾期收益保留并转人工核对。</text>
-          <text v-if="order.settlement.company.status === 'paid'" class="small muted">公司服务收入 {{ money(order.settlement.companyFen) }} · 公司净入账 {{ money(order.settlement.company.netFen) }}</text>
+          <text v-if="order.settlement.company?.status === 'paid'" class="small muted">公司服务收入 {{ money(order.settlement.companyFen) }} · 公司净入账 {{ money(order.settlement.company.netFen) }}</text>
           <text v-if="order.settlement.settlementDeductionFen != null" class="small muted">本单结算扣减 {{ money(order.settlement.settlementDeductionFen) }}（待微信账单复核）。</text>
-          <text v-if="order.settlement.company.status === 'processing'" class="small muted">公司净额正在由微信核实解冻。</text>
-          <text v-if="order.settlement.company.status === 'manual'" class="field-error" role="alert">公司结算需人工核对：{{ order.settlement.company.reason || '请联系客服核对公司净额解冻情况。' }}</text>
+          <text v-if="order.settlement.company?.status === 'processing'" class="small muted">公司净额正在由微信核实解冻。</text>
+          <text v-if="order.settlement.company?.status === 'manual'" class="field-error" role="alert">公司结算需人工核对：{{ order.settlement.company.reason || '请联系客服核对公司净额解冻情况。' }}</text>
           <button v-if="isRunner" class="btn btn-brand clickable" @click="navigate('wallet')">查看钱包与提现</button>
         </view>
 

@@ -11,6 +11,7 @@ import { createOrders } from './orders.mjs'
 import { createWechatPay, notices } from './wechat-pay.mjs'
 import { createProfiles } from './profile.mjs'
 import { createNotifications } from './notifications.mjs'
+import { createWallet } from './wallet.mjs'
 
 const defaultFile = fileURLToPath(new URL('../.runtime/preview.sqlite', import.meta.url))
 const dist = fileURLToPath(new URL('../dist/build/h5/', import.meta.url))
@@ -125,7 +126,8 @@ export function createServer({
   const { start, authorize, liveScope, runnerByActor } = createSessions(store, { mode, env, now, request })
   const profiles = createProfiles(store)
   const notifications = createNotifications(store, { mode, env, now, request })
-  const orders = createOrders(store, { mode, now, gateway, liveScope, runnerByActor, points,
+  const wallet = mode === 'preview' || gateway?.wallet ? createWallet(store, { mode, now, gateway, liveScope }) : null
+  const orders = createOrders(store, { mode, now, gateway, liveScope, runnerByActor, points, wallet,
     acceptanceOnly: mode === 'live' && env.CAMPUS_ACCEPTANCE_ONLY === 'true', onChange: notifications.enqueue })
   if (mode === 'preview') {
     const samples = [
@@ -154,6 +156,12 @@ export function createServer({
           ...(gateway?.direct ? { paymentsReady: gateway.ready === true } : {}) })
       }
       if (path === '/api/session' && method === 'POST') return send(res, 201, await start(await object(req)))
+      if (path === notices.transfer && method === 'POST') {
+        requireThat(!url.search && wallet, 400, 'INVALID_NOTICE', '提现通知地址无效')
+        wallet.handleNotice(req.headers, await body(req, 1024 * 1024))
+        res.writeHead(204, { 'Cache-Control': 'no-store' })
+        return res.end()
+      }
       if ([notices.payment, notices.refund].includes(path) && method === 'POST') {
         requireThat(!url.search, 400, 'INVALID_NOTICE', '通知地址不接受查询参数')
         await orders.handleNotice(path === notices.payment ? 'payment' : 'refund', req.headers, await body(req, 1024 * 1024))
@@ -162,8 +170,17 @@ export function createServer({
       }
       const actor = authorize(req.headers)
       if (path === '/api/dashboard' && method === 'GET') return send(res, 200, {
-        ...orders.dashboard(actor), notificationSettings: notifications.settings(actor)
+        ...orders.dashboard(actor), earningsWallet: wallet?.view(actor), notificationSettings: notifications.settings(actor)
       })
+      if (path === '/api/wallet/withdrawals' && method === 'POST') {
+        requireThat(wallet, 409, 'WALLET_UNAVAILABLE', '当前收益钱包不可用')
+        return send(res, 200, await wallet.withdraw(actor, await object(req)))
+      }
+      const withdrawal = /^\/api\/wallet\/withdrawals\/([\da-f]{32})\/refresh$/.exec(path)
+      if (withdrawal && method === 'POST') {
+        requireThat(wallet, 409, 'WALLET_UNAVAILABLE', '当前收益钱包不可用')
+        return send(res, 200, await wallet.refresh(actor, withdrawal[1]))
+      }
       if (path === '/api/profile' && method === 'GET') return send(res, 200, { user: profiles.read(actor) })
       if (path === '/api/profile' && method === 'POST') return send(res, 200, { user: profiles.update(actor, await object(req)) })
       if (path === '/api/notification-settings' && method === 'GET') return send(res, 200, notifications.settings(actor))
@@ -207,7 +224,9 @@ export function createServer({
   const timer = setInterval(async () => {
     if (maintaining || mode !== 'live' || !gateway) return
     maintaining = true
-    try { await orders.maintain() } finally { maintaining = false }
+    try { await orders.maintain(); await wallet?.maintain() } catch (error) {
+      console.warn('financial maintenance', error.code || error.name)
+    } finally { maintaining = false }
   }, 25_000)
   timer.unref()
   server.on('close', () => {

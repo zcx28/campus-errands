@@ -4,7 +4,7 @@ import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import Screen from '../../components/Screen.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Icon from '../../components/Icon.vue'
-import { mode, orderAction } from '../../lib/api.js'
+import { api, mode, orderAction, receiveInWechat, supportsWechatTransfer } from '../../lib/api.js'
 import { confirmModal, dateText, incomeLabels, money, navigate, paymentLabels, toast } from '../../lib/presentation.js'
 import { useDashboard } from '../../lib/useDashboard.js'
 
@@ -12,7 +12,9 @@ const { dashboard, error, loading, refresh } = useDashboard()
 const direction = ref('expense')
 const records = computed(() => (dashboard.value?.wallet || []).filter(row => row.direction === direction.value))
 const runner = computed(() => direction.value === 'income')
-const balances = computed(() => dashboard.value?.walletSummary || {})
+const earningsWallet = computed(() => dashboard.value?.earningsWallet)
+const withdrawals = computed(() => earningsWallet.value?.withdrawals || [])
+const balances = computed(() => earningsWallet.value || dashboard.value?.walletSummary || {})
 const total = computed(() => runner.value ? balances.value.availableFen || 0 : records.value
   .filter(row => row.status !== 'refunded').reduce((sum, row) => sum + row.amountFen, 0))
 const busy = ref('')
@@ -39,6 +41,45 @@ async function withdraw(record, check = false) {
     await refresh()
   } finally { busy.value = '' }
 }
+
+async function withdrawWallet(record) {
+  if (busy.value) return
+  busy.value = record?.id || 'wallet'
+  operationError.value = ''
+  const key = 'campus-wallet-request:' + dashboard.value.user.id
+  try {
+    if (mode.value === 'live' && !supportsWechatTransfer()) throw new Error('请更新微信，并在小程序内确认收款')
+    let result
+    if (record) result = await api('/wallet/withdrawals/' + record.id + '/refresh', 'POST', {})
+    else {
+      if (!await confirmModal('提现到微信零钱', '将累计收益 ' + money(earningsWallet.value.withdrawableFen) +
+        ' 提现到本人微信零钱，同意由微信支付核对本账号微信标识；进入微信页面后请确认收款。', '确认提现')) return
+      let requestId = uni.getStorageSync(key)
+      if (!requestId) {
+        requestId = 'wallet-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
+        uni.setStorageSync(key, requestId)
+      }
+      result = await api('/wallet/withdrawals', 'POST', { requestId, consent: true })
+    }
+    if (result.withdrawal.clientParams) {
+      try { await receiveInWechat(result.withdrawal.clientParams) } catch (cause) {
+        operationError.value = /cancel/i.test(cause.errMsg || '')
+          ? '尚未确认收款，提现金额仍保留，可再次确认。' : cause.message || '微信收款页面暂未完成，请刷新原提现进度。'
+      }
+      result = await api('/wallet/withdrawals/' + result.withdrawal.id + '/refresh', 'POST', {})
+    }
+    if (['paid', 'failed'].includes(result.withdrawal.status)) uni.removeStorageSync(key)
+    await refresh()
+    toast(result.withdrawal.status === 'paid' ? (mode.value === 'preview' ? '演示提现完成' : '微信已确认到账')
+      : result.withdrawal.status === 'failed' ? '金额已退回收益钱包' : '提现金额已保留，请查看进度')
+  } catch (cause) {
+    operationError.value = cause.message || '提现暂未确认，请刷新原提现进度。'
+    await refresh().catch(() => {})
+  } finally { busy.value = '' }
+}
+
+const withdrawalLabel = record => record.status === 'paid' ? '已到微信零钱' : record.status === 'failed'
+  ? '已退回收益钱包' : record.status === 'manual' ? '需人工核对' : record.state === 'WAIT_USER_CONFIRM' ? '待确认收款' : '微信核实中'
 </script>
 
 <template>
@@ -60,9 +101,28 @@ async function withdraw(record, check = false) {
           <text>处理中 {{ money(balances.processingFen) }} · 已到账 {{ money(balances.paidFen) }}</text>
           <text v-if="balances.manualFen" class="block">待人工核对 {{ money(balances.manualFen) }}，收益仍保留。</text>
         </view>
+        <view v-if="runner && earningsWallet" class="stack wallet-withdraw">
+          <button class="btn btn-brand btn-wide clickable" aria-label="提现收益到微信零钱"
+            :disabled="!!busy || !earningsWallet.payoutAvailable || earningsWallet.withdrawableFen < earningsWallet.minimumFen"
+            @click="withdrawWallet()">{{ busy === 'wallet' ? '正在核实' : '提现 ' + money(earningsWallet.withdrawableFen) }}</button>
+          <text class="tiny muted">满 {{ money(earningsWallet.minimumFen) }} 可提现，单次最多 {{ money(earningsWallet.maximumFen) }}；其余收益保留在钱包。</text>
+          <text v-if="!earningsWallet.payoutAvailable" class="small muted">当前微信零钱提现尚未开放，已记入收益仍保留。</text>
+        </view>
         <view class="action-row summary-actions">
           <button class="btn btn-neutral clickable" @click="navigate('account', { section: 'refunds' })">退款记录</button>
           <button class="btn btn-brand clickable" @click="navigate('account', { section: 'payment' })"><Icon name="wechat" tone="white" :size="17" />微信支付</button>
+        </view>
+      </view>
+      <view v-if="runner && earningsWallet && withdrawals.length" class="section-gap">
+        <text class="section-title">提现记录</text>
+        <view class="stack">
+          <view v-for="record in withdrawals" :key="record.id" class="card pad-card withdrawal-card">
+            <view class="row between"><text class="strong">{{ withdrawalLabel(record) }}</text><text class="strong money">{{ money(record.amountFen) }}</text></view>
+            <text class="block small muted">{{ dateText(record.createdAt) }}</text>
+            <text v-if="record.reason" class="block small muted">{{ record.reason }}</text>
+            <button v-if="['processing', 'manual'].includes(record.status)" class="btn btn-neutral clickable"
+              :disabled="!!busy" @click="withdrawWallet(record)">{{ record.clientParams ? '确认收款' : '刷新到账' }}</button>
+          </view>
         </view>
       </view>
       <view class="section-gap">
@@ -98,6 +158,8 @@ async function withdraw(record, check = false) {
 <style scoped>
 .wallet-content { padding-top: 22px; }
 .wallet-tabs { margin-bottom: 12px; }
+.wallet-withdraw { margin-top: 12px; }
+.withdrawal-card > .btn { margin-top: 10px; }
 .wallet-card { position: relative; isolation: isolate; overflow: hidden; border-radius: 16px; background: #F7F7F7; padding: 16px; box-shadow: 0 5px 8px rgba(34, 28, 28, .10); }
 .wallet-card::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 42%; background: #E7E7E7; clip-path: polygon(43% 0, 100% 0, 100% 100%, 0 100%); }
 .summary-link { display: flex; width: 100%; text-align: left; }

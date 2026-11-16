@@ -117,3 +117,19 @@ export function payInWechat(clientParams) {
   return Promise.reject(new Error('请在微信小程序付款'))
   // #endif
 }
+
+export function supportsWechatTransfer() {
+  // #ifdef MP-WEIXIN
+  return wx.canIUse('requestMerchantTransfer')
+  // #endif
+  // #ifndef MP-WEIXIN
+  return false
+  // #endif
+}
+
+export function receiveInWechat(clientParams) {
+  if (!supportsWechatTransfer()) return Promise.reject(new Error('请使用支持收款确认的新版微信小程序客户端'))
+  // #ifdef MP-WEIXIN
+  return new Promise((resolve, reject) => wx.requestMerchantTransfer({ ...clientParams, success: resolve, fail: reject }))
+  // #endif
+}

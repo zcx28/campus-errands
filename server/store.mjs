@@ -39,6 +39,7 @@ export function openStore(filename) {
     ON CONFLICT (scope, kind, id) DO UPDATE SET body = excluded.body
   `)
   const list = db.prepare('SELECT body FROM documents WHERE scope = ? AND kind = ?')
+  const insert = db.prepare('INSERT INTO documents (scope, kind, id, body) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING')
   const pendingOrders = db.prepare(`
     SELECT body FROM documents WHERE scope = ? AND kind = 'order'
       AND json_extract(body, '$.payment') IS NOT NULL
@@ -61,6 +62,9 @@ export function openStore(filename) {
     set(scope, kind, id, value) {
       write.run(scope, kind, id, JSON.stringify(value))
       return value
+    },
+    insert(scope, kind, id, value) {
+      return insert.run(scope, kind, id, JSON.stringify(value)).changes === 1
     },
     list(scope, kind) {
       return list.all(scope, kind).map(row => JSON.parse(row.body))
