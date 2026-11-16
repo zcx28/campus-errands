@@ -58,6 +58,7 @@ async function withdrawWallet(record) {
   busy.value = record?.id || 'wallet'
   operationError.value = ''
   const key = withdrawalKey.value
+  let resumedRequest = false
   try {
     if (mode.value === 'live' && !supportsWechatTransfer()) throw new Error('请更新微信，并在小程序内确认收款')
     let result
@@ -66,6 +67,7 @@ async function withdrawWallet(record) {
       if (!await confirmModal('提现到微信零钱', '将累计收益 ' + money(earningsWallet.value.withdrawableFen) +
         ' 提现到本人微信零钱，同意由微信支付核对本账号微信标识；进入微信页面后请确认收款。', '确认提现')) return
       let requestId = uni.getStorageSync(key)
+      resumedRequest = !!requestId
       if (!requestId) {
         requestId = 'wallet-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
         uni.setStorageSync(key, requestId)
@@ -84,6 +86,10 @@ async function withdrawWallet(record) {
       uni.removeStorageSync(key)
     }
     await refresh()
+    if (resumedRequest && result.withdrawal.status === 'paid' && earningsWallet.value.availableFen > 0) {
+      operationError.value = '原提现已核实到账，当前余额尚未提现，请再次申请。'
+      return
+    }
     toast(result.withdrawal.status === 'paid' ? (mode.value === 'preview' ? '演示提现完成' : '微信已确认到账')
       : result.withdrawal.status === 'failed' ? '金额已退回收益钱包' : '提现金额已保留，请查看进度')
   } catch (cause) {
