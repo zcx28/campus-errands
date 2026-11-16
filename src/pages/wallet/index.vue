@@ -1,18 +1,44 @@
 <script setup>
 import { computed, ref } from 'vue'
+import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import Screen from '../../components/Screen.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Icon from '../../components/Icon.vue'
-import { mode } from '../../lib/api.js'
-import { dateText, money, navigate, paymentLabels } from '../../lib/presentation.js'
+import { mode, orderAction } from '../../lib/api.js'
+import { confirmModal, dateText, incomeLabels, money, navigate, paymentLabels, toast } from '../../lib/presentation.js'
 import { useDashboard } from '../../lib/useDashboard.js'
 
 const { dashboard, error, loading, refresh } = useDashboard()
 const direction = ref('expense')
 const records = computed(() => (dashboard.value?.wallet || []).filter(row => row.direction === direction.value))
-const total = computed(() => records.value.filter(row => row.status !== 'refunded')
-  .reduce((sum, row) => sum + (runner.value ? row.feeFen : row.paidFen), 0))
 const runner = computed(() => direction.value === 'income')
+const balances = computed(() => dashboard.value?.walletSummary || {})
+const total = computed(() => runner.value ? balances.value.availableFen || 0 : records.value
+  .filter(row => row.status !== 'refunded').reduce((sum, row) => sum + row.amountFen, 0))
+const busy = ref('')
+const operationError = ref('')
+let timer
+onShow(() => {
+  clearInterval(timer)
+  timer = setInterval(() => { if (!busy.value && balances.value.processingFen) refresh() }, 5000)
+})
+const stop = () => clearInterval(timer)
+onHide(stop)
+onUnload(stop)
+async function withdraw(record, check = false) {
+  if (busy.value) return
+  if (!check && !await confirmModal('提现到微信零钱', '同意由微信支付核对本账号的微信标识，并将本单 ' + money(record.amountFen) + ' 收益发至本人微信零钱。到账以微信处理结果为准。', '确认提现')) return
+  busy.value = record.entryId
+  operationError.value = ''
+  try {
+    const result = await orderAction(record.id, check ? 'settlement' : 'withdraw', check ? {} : { consent: true })
+    await refresh()
+    toast(result.order.settlement.status === 'paid' ? (mode.value === 'preview' ? '演示领取完成' : '微信已确认到账') : '已更新，请查看到账状态')
+  } catch (cause) {
+    operationError.value = cause.message + '；请刷新到账进度，系统会按原单核实。'
+    await refresh()
+  } finally { busy.value = '' }
+}
 </script>
 
 <template>
@@ -25,11 +51,15 @@ const runner = computed(() => direction.value === 'income')
       </view>
       <view class="wallet-card">
         <button class="summary-link row between clickable" aria-label="查看微信支付说明" @click="navigate('account', { section: 'payment' })">
-          <text class="summary-label">{{ runner ? '已付款订单金额' : '累计实付' }}</text>
+          <text class="summary-label">{{ runner ? '可提现收益' : '累计实付' }}</text>
           <Icon name="chevron" :size="17" />
         </button>
         <text class="summary-value money">{{ money(total) }}</text>
-        <view class="row wallet-note"><Icon name="info" :size="16" /><text>{{ mode === 'preview' ? '演示账单' : runner ? '实际入账以微信支付账单为准' : '已退款金额不计入' }}</text></view>
+        <view class="row wallet-note"><Icon name="info" :size="16" /><text>{{ mode === 'preview' ? '演示账单与领取，不产生资金收付' : runner ? '确认送达后领取，到账至本人微信零钱' : '已退款金额不计入' }}</text></view>
+        <view v-if="runner" class="small balance-details">
+          <text>处理中 {{ money(balances.processingFen) }} · 已到账 {{ money(balances.paidFen) }}</text>
+          <text v-if="balances.manualFen" class="block">待人工核对 {{ money(balances.manualFen) }}，收益仍保留。</text>
+        </view>
         <view class="action-row summary-actions">
           <button class="btn btn-neutral clickable" @click="navigate('account', { section: 'refunds' })">退款记录</button>
           <button class="btn btn-brand clickable" @click="navigate('account', { section: 'payment' })"><Icon name="wechat" tone="white" :size="17" />微信支付</button>
@@ -37,16 +67,23 @@ const runner = computed(() => direction.value === 'income')
       </view>
       <view class="section-gap">
         <text class="section-title">近期账单</text>
+        <view v-if="operationError" class="field-error" role="alert">{{ operationError }}</view>
         <view v-if="error" class="field-error" role="alert">{{ error }}<button class="empty-link clickable" @click="refresh">重试</button></view>
         <view v-else-if="records.length" class="stack">
-          <view v-for="record in records" :key="record.paymentId" class="card row bill-card">
+          <view v-for="record in records" :key="record.entryId" class="card row bill-card">
             <image class="bill-art" :src="'/static/art/' + record.kind + '.webp'" mode="aspectFit" :webp="true" />
             <view class="grow bill-info">
               <text class="block strong">{{ record.title }}</text>
-              <text class="block small muted">{{ dateText(record.at) }} · {{ paymentLabels[record.status] }}</text>
-              <text class="block small strong money">{{ money(runner ? record.feeFen : record.paidFen) }}</text>
+              <text class="block small muted">{{ dateText(record.at) }} · {{ runner && record.settlementManaged ? incomeLabels[record.status] || paymentLabels[record.status] : paymentLabels[record.status] }}</text>
+              <text class="block small strong money">{{ money(record.amountFen) }}</text>
+              <text v-if="runner && record.status === 'available'" class="block tiny muted">请于 {{ dateText(record.withdrawUntil) }} 前领取</text>
+              <text v-if="runner && record.reason" class="block tiny muted">{{ record.reason }}</text>
             </view>
-            <button v-if="record.openable" class="btn btn-brand clickable bill-button" @click="navigate('order', { id: record.id })">查看</button>
+            <view class="bill-actions">
+              <button v-if="runner && record.status === 'available'" class="btn btn-brand clickable bill-button" :disabled="!!busy" @click="withdraw(record)">{{ busy === record.entryId ? '核实中' : '提现' }}</button>
+              <button v-else-if="runner && record.status === 'processing'" class="btn btn-brand clickable bill-button" :disabled="!!busy" @click="withdraw(record, true)">刷新到账</button>
+              <button v-if="record.openable" class="btn btn-neutral clickable bill-button" @click="navigate('order', { id: record.id })">查看</button>
+            </view>
           </view>
         </view>
         <view v-else class="card empty">
@@ -67,6 +104,8 @@ const runner = computed(() => direction.value === 'income')
 .summary-label { display: block; font-weight: 700; font-size: 16px; }
 .summary-value { display: block; font-size: 32px; line-height: 1.2; font-weight: 800; margin: 4px 0 7px; }
 .wallet-note { color: var(--text-secondary); font-size: 13px; gap: 6px; }
+.balance-details { margin-top: 10px; line-height: 1.6; }
+.bill-actions { display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
 .summary-actions { margin-top: 19px; }
 .bill-card { min-height: 90px; padding: 10px 12px; }
 .bill-art { width: 50px; height: 57px; flex: 0 0 auto; }

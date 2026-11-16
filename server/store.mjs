@@ -42,10 +42,12 @@ export function openStore(filename) {
   const pendingOrders = db.prepare(`
     SELECT body FROM documents WHERE scope = ? AND kind = 'order'
       AND json_extract(body, '$.payment') IS NOT NULL
-      AND json_extract(body, '$.stage') IN ('reserved', 'awaiting_acceptance', 'cancelled', 'rematch_pending')
-      AND (json_extract(body, '$.payment.status') IN ('pending', 'refund_requested', 'refund_pending')
+      AND ((json_extract(body, '$.stage') IN ('reserved', 'awaiting_acceptance', 'cancelled', 'rematch_pending')
+      AND (json_extract(body, '$.payment.status') IN ('pending', 'refund_requested', 'refund_pending', 'refund_exception')
         OR (json_extract(body, '$.stage') = 'awaiting_acceptance'
-          AND json_extract(body, '$.payment.status') = 'paid'))
+          AND json_extract(body, '$.payment.status') = 'paid')))
+        OR json_extract(body, '$.settlement.status') IN ('available', 'processing')
+        OR (json_extract(body, '$.settlement.status') = 'paid' AND json_extract(body, '$.settlement.company.status') = 'processing'))
   `)
   const writeImage = db.prepare('INSERT INTO images VALUES (?, ?, ?, ?, ?, ?)')
   const readImage = db.prepare('SELECT owner, purpose, mime, bytes FROM images WHERE scope = ? AND id = ?')

@@ -24,12 +24,15 @@ export function createSessions(store, { mode, env, now, request = fetch }) {
   function runnerByActor(id) {
     const person = store.get(liveScope, 'account', id)
     const config = person && Object.hasOwn(runners, person.openId) ? runners[person.openId] : null
-    if (config?.approved !== true) return null
-    const merchant = config.payEnabled === true && typeof config.subMchId === 'string' &&
+    const openRunner = env.CAMPUS_WECHAT_PAY === 'direct_v3' && env.CAMPUS_OPEN_RUNNERS === 'true' &&
+      config?.approved !== false && person?.openId
+    if (config?.approved !== true && !openRunner) return null
+    const merchant = config?.payEnabled === true && typeof config.subMchId === 'string' &&
       /^\d{1,32}$/.test(config.subMchId)
       ? { subMchId: config.subMchId, displayName: config.merchantName || person.name }
       : null
-    return { gender: config.gender, merchant }
+    return { gender: config?.gender || person.gender, merchant, openId: person.openId,
+      canSelfTest: config?.approved === true && config.acceptance === true }
   }
 
   function describe(session, role) {
@@ -45,7 +48,7 @@ export function createSessions(store, { mode, env, now, request = fetch }) {
       legacyPreview: person.legacyPreview, role, scope, mode, canRun,
       openId: person.openId,
       gender: runner?.gender,
-      merchant: runner?.merchant
+      merchant: runner?.merchant, canSelfTest: runner?.canSelfTest === true
     }
   }
 

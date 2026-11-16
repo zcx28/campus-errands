@@ -8,7 +8,7 @@ import PicturePicker from '../../components/PicturePicker.vue'
 import OrderCard from '../../components/OrderCard.vue'
 import ProofGallery from '../../components/ProofGallery.vue'
 import { getDashboard, getOrder, loadImage, mode, orderAction, payInWechat } from '../../lib/api.js'
-import { confirmModal, dateText, money, paymentLabels, service, state, toast } from '../../lib/presentation.js'
+import { confirmModal, dateText, incomeLabels, money, navigate, paymentLabels, service, state, toast } from '../../lib/presentation.js'
 import { localRecords, rebook } from '../../lib/templates.js'
 
 const order = ref(null)
@@ -42,7 +42,7 @@ const canContact = computed(() => fulfilled.value && !!order.value?.runnerId)
 const canRefreshPayment = computed(() => owns.value && (['reserved', 'awaiting_acceptance'].includes(stage.value) ||
   ['pending', 'refund_requested', 'refund_pending', 'refund_exception'].includes(order.value?.payment?.status)))
 const action = computed(() => {
-  if (stage.value === 'matching' && !owns.value) return ['reserve', '锁定任务']
+  if (stage.value === 'matching' && order.value?.canReserve) return ['reserve', '锁定任务']
   if (stage.value === 'reserved' && owns.value) return ['pay', mode.value === 'preview' ? '演示微信付款' : '微信支付']
   if (stage.value === 'delivered' && owns.value) return ['confirm', '确认收到']
   if (isRunner.value) return ({
@@ -185,6 +185,7 @@ async function previewPickup() {
         <button v-if="!loading" class="btn btn-outline retry" @click="refresh(true)">重试</button>
       </view>
       <template v-else>
+        <view v-if="order.acceptance" class="card pad-card small">本人1元支付验收单 · 仅核验账号可自接本单。</view>
         <OrderCard :order="order" hide-action />
         <view v-if="order.pickup" class="card pad-card">
           <text class="section-title">取送信息</text>
@@ -226,8 +227,18 @@ async function previewPickup() {
             <text class="fee money">{{ money(order.feeFen) }}</text>
           </view>
           <text v-if="order.recipientName" class="block small muted payment-note">收款方 {{ order.recipientName }}</text>
+          <text v-if="order.allocation" class="block small muted payment-note">接单员收入 {{ money(order.allocation.runnerFen) }} · 平台服务费 {{ money(order.allocation.companyFen) }}，微信支付手续费由公司承担。</text>
           <text v-if="order.payment?.channel === 'preview' || (mode === 'preview' && stage === 'reserved')" class="block small muted payment-note">演示支付，不产生扣款。</text>
           <button v-if="canRefreshPayment" class="mini-action clickable" :disabled="busy" @click="run('refresh')">核对付款状态</button>
+        </view>
+
+        <view v-if="order.settlement" class="card pad-card stack">
+          <text class="strong">接单员收益 · {{ incomeLabels[order.settlement.status] }}</text>
+          <text class="block money">{{ money(order.settlement.runnerFen) }}</text>
+          <text v-if="order.settlement.reason" class="small muted">{{ order.settlement.reason }}</text>
+          <text v-if="order.settlement.status === 'available'" class="small muted">请在 {{ dateText(order.settlement.withdrawUntil) }} 前到钱包领取；逾期收益保留并转人工核对。</text>
+          <text v-if="order.settlement.company.status === 'paid'" class="small muted">公司服务收入 {{ money(order.settlement.companyFen) }} · 微信手续费 {{ money(order.settlement.channelFeeFen) }} · 公司净入账 {{ money(order.settlement.company.netFen) }}</text>
+          <button v-if="isRunner" class="btn btn-brand clickable" @click="navigate('wallet')">查看钱包与提现</button>
         </view>
 
         <view v-if="(isRunner && stage === 'delivering') || order.deliveryImages?.length" class="card pad-card">
@@ -279,7 +290,7 @@ async function previewPickup() {
           </view>
         </view>
         <text v-if="error" class="field-error" role="alert">{{ error }}</text>
-        <text v-if="action?.[0] === 'reserve' && !order.canReserve" class="block small muted">当前任务暂时无法锁定，请确认接单资格后刷新。</text>
+        <text v-if="stage === 'matching' && !order.canReserve" class="block small muted">{{ owns && !order.acceptance ? '这是你发布的任务，请等待其他接单员领取。' : '当前任务暂不可锁定；请检查接单资格，或等待平台开放收款。' }}</text>
       </template>
     </view>
 

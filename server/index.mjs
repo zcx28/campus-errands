@@ -21,7 +21,7 @@ const mimeTypes = {
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.woff2': 'font/woff2'
 }
-const financial = new Set(['pay', 'refresh', 'cancel'])
+const financial = new Set(['pay', 'refresh', 'cancel', 'withdraw', 'settlement'])
 const mutating = new Set(['reserve', 'accept', 'pickup', 'deliver', 'confirm', 'message', 'feedback', 'review'])
 
 async function body(req, max = 20 * 1024) {
@@ -125,7 +125,8 @@ export function createServer({
   const { start, authorize, liveScope, runnerByActor } = createSessions(store, { mode, env, now, request })
   const profiles = createProfiles(store)
   const notifications = createNotifications(store, { mode, env, now, request })
-  const orders = createOrders(store, { mode, now, gateway, liveScope, runnerByActor, points, onChange: notifications.enqueue })
+  const orders = createOrders(store, { mode, now, gateway, liveScope, runnerByActor, points,
+    acceptanceOnly: mode === 'live' && env.CAMPUS_ACCEPTANCE_ONLY === 'true', onChange: notifications.enqueue })
   if (mode === 'preview') {
     const samples = [
       { kind: 'parcel', title: '代取一件快递', pickup: '校园快递服务站 2 号窗口', pickupCode: 'TEST-0021', feeFen: 390 },
@@ -149,7 +150,8 @@ export function createServer({
         return await staticFile(req, res, decodeURIComponent(path))
       }
       if (path === '/api/health' && method === 'GET') {
-        return send(res, 200, { ok: true, mode, wechatPayments: !!gateway })
+        return send(res, 200, { ok: true, mode, wechatPayments: !!gateway,
+          ...(gateway?.direct ? { paymentsReady: gateway.ready === true } : {}) })
       }
       if (path === '/api/session' && method === 'POST') return send(res, 201, await start(await object(req)))
       if ([notices.payment, notices.refund].includes(path) && method === 'POST') {
@@ -170,6 +172,9 @@ export function createServer({
         const order = orders.create(actor, await object(req))
         return send(res, 201, { order: orders.view(actor, order) })
       }
+      if (path === '/api/acceptance-order' && method === 'POST') {
+        return send(res, 201, { order: orders.view(actor, orders.createAcceptance(actor)) })
+      }
       if (path === '/api/media' && method === 'POST') return send(res, 201, await saveImage(req, actor, store))
       const media = /^\/api\/media\/([\da-f-]{36})$/.exec(path)
       if (media && method === 'GET') {
@@ -185,7 +190,7 @@ export function createServer({
         const id = store.get(actor.scope, 'legacyOrder', actor.id + ':' + requestedId)?.id || requestedId
         if (!operation && method === 'GET') return send(res, 200, { order: orders.detail(actor, id) })
         if (operation && method === 'POST') {
-          if (financial.has(operation)) return send(res, 200, await orders.financial(actor, id, operation))
+          if (financial.has(operation)) return send(res, 200, await orders.financial(actor, id, operation, await object(req)))
           if (mutating.has(operation)) return send(res, 200, orders.mutate(actor, id, operation, await object(req)))
         }
       }

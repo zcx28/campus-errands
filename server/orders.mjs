@@ -3,6 +3,7 @@ import { areas, campus } from './session.mjs'
 import { ApiError, requireThat } from './errors.mjs'
 
 const minute = 60_000
+const day = 24 * 60 * minute
 const serviceNames = { parcel: '代取快递', takeaway: '帮取外卖' }
 const fulfillment = new Set(['accepted', 'delivering', 'delivered', 'completed'])
 const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 32)
@@ -19,7 +20,7 @@ function field(value, label, max, required = false) {
   return text
 }
 
-export function createOrders(store, { now, mode, gateway, liveScope, runnerByActor, points, onChange }) {
+export function createOrders(store, { now, mode, gateway, liveScope, runnerByActor, points, onChange, acceptanceOnly = false }) {
   const queue = new Map()
   const lookup = (scope, id) => store.get(scope, 'order', id)
   const save = (scope, order) => {
@@ -47,7 +48,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     return unique
   }
 
-  function create(actor, input) {
+  function create(actor, input, acceptance = false) {
     requireThat(['sender', 'member'].includes(actor.role), 403, 'SENDER_REQUIRED', '当前身份无法发布任务')
     const requestId = field(input.requestId, '发单编号', 90, true)
     const id = digest(actor.id + ':' + requestId)
@@ -60,6 +61,12 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       if (!Number.isSafeInteger(feeFen) || feeFen < 1 || feeFen > 10000) {
         throw invalid('跑腿费须在 ¥0.01 至 ¥100.00 之间')
       }
+      requireThat(!acceptance || (mode === 'live' && gateway?.direct && actor.canSelfTest && feeFen === 100),
+        403, 'ACCEPTANCE_FORBIDDEN', '该账户未获本人支付验收权限')
+      const companyFen = Math.floor(feeFen / 10)
+      const allocation = mode === 'preview' || gateway?.direct
+        ? { rule: 'running-fee-10pct-v1', companyFen, runnerFen: feeFen - companyFen } : undefined
+      if (gateway?.direct && gateway.ready) gateway.assertAllocation({ feeFen, allocation })
       if (!Number.isSafeInteger(dueAt) || dueAt < now() + minute || dueAt > now() + 7 * 24 * 60 * minute) {
         throw invalid('请选择未来七天内的送达时间')
       }
@@ -82,7 +89,8 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
         throw invalid('请选择服务范围内的取送点位')
       }
       return save(actor.scope, {
-        id, ownerId: actor.id, ownerName: actor.name, kind, campus, area, feeFen, dueAt,
+        id, ownerId: actor.id, ownerName: actor.name, kind, campus, area, feeFen, dueAt, allocation,
+        ...(acceptance ? { acceptanceActorId: actor.id } : {}),
         title: field(input.title, '任务标题', 30, true), note: field(input.note, '备注', 300),
         pickup, destination, contact,
         preference, pickupCode, tail, portions, images, deliveryImages: [],
@@ -92,6 +100,15 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     })
   }
 
+  function createAcceptance(actor) {
+    requireThat(mode === 'live' && gateway?.direct && actor.canSelfTest, 403,
+      'ACCEPTANCE_FORBIDDEN', '该账户未获本人支付验收权限')
+    return create(actor, { requestId: 'payment-acceptance-v1', kind: 'parcel', title: '1元真实支付验收',
+      feeFen: 100, dueAt: now() + 7 * day, pickupCode: '验收专用',
+      pickup: points.parcel[0], destination: Object.values(points.destinations).flat()[0],
+      note: '仅本人账号验证付款、接单和零钱到账。请勿作为真实配送任务领取。' }, true)
+  }
+
   function moved(order, stage, extra = {}) {
     return { ...order, ...extra, stage, events: [...order.events, { stage, at: now() }] }
   }
@@ -99,6 +116,11 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   function expire(scope, id) {
     const order = lookup(scope, id)
     if (!order) return null
+    // Keep one day before the default 30-day channel freeze ends for manual reconciliation.
+    if (order.settlement?.status === 'available' && order.settlement.withdrawUntil <= now()) {
+      return atomic(scope, id, current => ({ ...current, settlement: { ...current.settlement,
+        status: 'manual', reason: '本单已超过线上领取期限，收益仍保留，请联系客服核对' } }))
+    }
     if (mode === 'preview' && order.stage === 'awaiting_acceptance' && order.acceptUntil <= now()) {
       return atomic(scope, id, current => current.stage === 'awaiting_acceptance' && current.acceptUntil <= now() ? finishRefund(current, {
         ...current.payment, status: 'refunded', refundId: current.payment.id, refundedAt: now()
@@ -122,9 +144,26 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   }
 
   function eligible(actor, order) {
-    return ['runner', 'member'].includes(actor.role) && actor.canRun && actor.id !== order.ownerId &&
-      (mode === 'preview' || !!(gateway && actor.merchant && actor.merchant.subMchId !== gateway.account.spMchId)) &&
+    const selfTest = gateway?.direct && actor.canSelfTest && order.acceptanceActorId === actor.id && order.feeFen === 100
+    return ['runner', 'member'].includes(actor.role) && actor.canRun &&
+      (!acceptanceOnly || selfTest) &&
+      (!order.acceptanceActorId || order.acceptanceActorId === actor.id) && (actor.id !== order.ownerId || selfTest) &&
+      (mode === 'preview' || !!(gateway && gateway.ready !== false && (gateway.direct ? actor.openId
+        : actor.merchant && actor.merchant.subMchId !== gateway.account.spMchId))) &&
       (order.preference === 'any' || order.preference === actor.gender)
+  }
+
+  const recipientMatches = (runner, order) => gateway?.direct
+    ? runner?.openId === order.recipient?.openId : !!runner?.merchant && runner.merchant.subMchId === order.recipient?.subMchId
+
+  function settlementView(order) {
+    const item = order.settlement
+    if (!item) return undefined
+    return { status: item.status, runnerFen: order.allocation.runnerFen, companyFen: order.allocation.companyFen,
+      channelFeeFen: item.channelFeeFen,
+      withdrawUntil: item.withdrawUntil, requestedAt: item.consentAt, paidAt: item.paidAt, reason: item.reason,
+      outOrderNo: item.outOrderNo, detailId: item.detailId,
+      company: { status: item.company.status, netFen: item.company.expectedFen, paidAt: item.company.paidAt, detailId: item.company.detailId } }
   }
 
   function view(actor, order) {
@@ -146,7 +185,8 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       runnerName: order.runnerName, runnerId: order.runnerId, ownerName: order.ownerName,
       runnerAvatarId: order.runnerId && store.get(actor.scope, 'account', order.runnerId)?.avatarId,
       reserveUntil: order.reserveUntil, acceptUntil: order.acceptUntil,
-      recipientName: order.recipient?.displayName,
+      recipientName: gateway?.direct ? '平台商户' : order.recipient?.displayName,
+      allocation: order.allocation, settlement: settlementView(order), acceptance: !!order.acceptanceActorId,
       events: order.events, feedback: order.feedback, messages: order.messages || [], review: order.review,
       payment: order.payment && {
         id: order.payment.id, status: order.payment.status, channel: order.payment.channel,
@@ -162,7 +202,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
 
   function detail(actor, id) {
     const order = expire(actor.scope, id)
-    requireThat(order && (belongs(actor, order) ||
+    requireThat(order && (!order.acceptanceActorId || order.acceptanceActorId === actor.id) && (belongs(actor, order) ||
       (order.stage === 'matching' && order.dueAt > now() && (actor.role === 'member' || eligible(actor, order)))),
     404, 'ORDER_NOT_FOUND', '找不到该任务')
     return view(actor, order)
@@ -174,25 +214,39 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       .sort((a, b) => b.createdAt - a.createdAt)
     const own = items.filter(order => belongs(actor, order))
     const wallet = items.flatMap(order => [
-      ...(belongs(actor, order) ? [{ payment: order.payment }] : []),
+      ...(belongs(actor, order) ? [{ payment: order.payment, runnerId: order.runnerId, settlement: order.settlement }] : []),
       ...(order.pastPayments || []).filter(entry => actor.role === 'member'
         ? order.ownerId === actor.id || entry.runnerId === actor.id
         : actor.role === 'sender' ? order.ownerId === actor.id : entry.runnerId === actor.id)
-    ].filter(({ payment }) => payment?.paidAt).map(({ payment }) => ({
-      id: order.id, paymentId: payment.id, title: order.title, kind: order.kind,
-      feeFen: order.feeFen, paidFen: payment.paidFen ?? order.feeFen, at: payment.paidAt,
-      direction: actor.role !== 'runner' && order.ownerId === actor.id ? 'expense' : 'income',
-      status: payment.status, channel: payment.channel, openable: belongs(actor, order)
-    }))).sort((a, b) => b.at - a.at)
+    ].filter(({ payment }) => payment?.paidAt).flatMap(({ payment, runnerId, settlement }) => {
+      const base = { id: order.id, paymentId: payment.id, title: order.title, kind: order.kind,
+        feeFen: order.feeFen, paidFen: payment.paidFen ?? order.feeFen, at: payment.paidAt,
+        channel: payment.channel, openable: belongs(actor, order) }
+      return [
+        ...(actor.role !== 'runner' && order.ownerId === actor.id ? [{ ...base,
+          entryId: payment.id + ':expense', direction: 'expense', amountFen: base.paidFen, status: payment.status }] : []),
+        ...(actor.role !== 'sender' && runnerId === actor.id ? [{ ...base,
+          entryId: payment.id + ':income', direction: 'income', amountFen: order.allocation?.runnerFen ?? order.feeFen,
+          settlementManaged: !!order.allocation,
+          commissionFen: order.allocation?.companyFen, withdrawUntil: settlement?.withdrawUntil,
+          status: payment.status === 'paid' && order.allocation ? settlement?.status || 'held' : payment.status,
+          reason: settlement?.reason }] : [])
+      ]
+    })).sort((a, b) => b.at - a.at)
+    const walletSummary = { availableFen: 0, processingFen: 0, paidFen: 0, manualFen: 0 }
+    for (const row of wallet) {
+      if (row.direction === 'income' && row.settlementManaged && Object.hasOwn(walletSummary, row.status + 'Fen')) walletSummary[row.status + 'Fen'] += row.amountFen
+    }
     return {
       user: { id: actor.id, name: actor.name, avatar: actor.avatar, avatarId: actor.avatarId,
-        legacyPreview: actor.legacyPreview, role: actor.role, canRun: actor.canRun },
+        legacyPreview: actor.legacyPreview, role: actor.role, canRun: actor.canRun, canSelfTest: !!actor.canSelfTest },
       orders: own.map(order => view(actor, order)),
       hall: items.filter(order => order.stage === 'matching' && order.dueAt > now() &&
-        (actor.role === 'member' ? order.ownerId !== actor.id : eligible(actor, order)))
+        (!order.acceptanceActorId || order.acceptanceActorId === actor.id) &&
+        (actor.role === 'member' ? order.ownerId !== actor.id || eligible(actor, order) : eligible(actor, order)))
         .map(order => view(actor, order)),
-      wallet,
-      paymentAvailable: mode === 'preview' || !!gateway,
+      wallet, walletSummary,
+      paymentAvailable: mode === 'preview' || !!gateway && gateway.ready !== false,
       campus, areas, points: mode === 'live' ? points : null
     }
   }
@@ -207,14 +261,15 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
         if (current.stage !== 'matching' || current.dueAt <= now() + minute) throw conflict()
         return moved(current, 'reserved', {
           runnerId: actor.id, runnerName: actor.name,
-          recipient: mode === 'preview' ? { displayName: actor.name } : actor.merchant,
+          recipient: mode === 'preview' ? { displayName: actor.name } : gateway.direct
+            ? { openId: actor.openId, displayName: actor.name } : actor.merchant,
           reserveUntil: Math.min(now() + 10 * minute, current.dueAt)
         })
       }
       requireThat(owner || runner, 404, 'ORDER_NOT_FOUND', '找不到该任务')
       if (operation === 'accept' && runner && current.stage === 'awaiting_acceptance' &&
           current.payment?.status === 'paid' && current.acceptUntil > now()) {
-        if (mode === 'live' && (!eligible(actor, current) || actor.merchant.subMchId !== current.recipient.subMchId)) {
+        if (mode === 'live' && (!eligible(actor, current) || !recipientMatches(actor, current))) {
           throw conflict('当前收款资格已变更，无法接单')
         }
         return moved(current, 'accepted')
@@ -223,7 +278,13 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       if (operation === 'deliver' && runner && current.stage === 'delivering') {
         return moved(current, 'delivered', { deliveryImages: uploadIds(actor, input.images, 'delivery', true) })
       }
-      if (operation === 'confirm' && owner && current.stage === 'delivered') return moved(current, 'completed')
+      if (operation === 'confirm' && owner) {
+        if (current.stage === 'completed') return current
+        if (current.stage === 'delivered') return moved(current, 'completed', current.allocation ? {
+          settlement: { status: 'available', createdAt: now(), withdrawUntil: current.payment.paidAt + 29 * day,
+            outOrderNo: 'split_' + current.payment.id, company: { status: 'held', outOrderNo: 'finish_' + current.payment.id } }
+        } : {})
+      }
       if (operation === 'message' && fulfillment.has(current.stage)) {
         const messages = current.messages || []
         requireThat(messages.length < 100, 409, 'MESSAGE_LIMIT', '本单消息已达上限')
@@ -360,8 +421,85 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     return current
   }
 
-  function financial(actor, id, operation) {
+  const saveSettlement = (scope, id, change) => atomic(scope, id, current => ({ ...current,
+    settlement: { ...current.settlement, ...change } }))
+
+  async function reconcileSettlement(scope, order) {
+    if (!order.settlement || ['available', 'manual'].includes(order.settlement.status) ||
+        (order.settlement.status === 'paid' && ['paid', 'manual'].includes(order.settlement.company.status))) return order
+    if (mode === 'preview') return saveSettlement(scope, order.id, {
+      status: 'paid', paidAt: now(), channelFeeFen: 0,
+      company: { ...order.settlement.company, status: 'paid', expectedFen: order.allocation.companyFen, paidAt: now() }
+    })
+    try {
+      if (order.settlement.status === 'processing') {
+        let proof = await gateway.querySharing(order)
+        if (!proof) {
+          requireThat(order.settlement.withdrawUntil > now(), 409, 'SETTLEMENT_MANUAL', '本单已超过线上领取期限，请联系客服核对')
+          const original = await gateway.query(order)
+          requireThat(original.status === 'paid' && !original.refunded && original.providerId === order.payment.providerId,
+            409, 'SETTLEMENT_MANUAL', '原付款单状态发生变化，请联系客服核对')
+          const remainingFen = await gateway.remaining(order)
+          requireThat(Number.isSafeInteger(remainingFen) && remainingFen >= order.allocation.runnerFen && remainingFen <= order.feeFen,
+            409, 'SETTLEMENT_MANUAL', '本单待分资金不足以支付接单员应收金额，请联系客服核对')
+          order = saveSettlement(scope, order.id, { channelFeeFen: order.feeFen - remainingFen,
+            company: { ...order.settlement.company, expectedFen: remainingFen - order.allocation.runnerFen } })
+          await gateway.addReceiver(order)
+          proof = await gateway.share(order)
+        }
+        requireThat(proof.outOrderNo === order.settlement.outOrderNo, 400, 'PAYMENT_VERIFICATION_FAILED', '分账原单不匹配')
+        order = saveSettlement(scope, order.id, { ...proof,
+          reason: proof.status === 'manual' ? '微信未能分账，收益仍保留，请联系客服核对' : undefined,
+          nextCheckAt: now() + minute,
+          company: { ...order.settlement.company, status: proof.status === 'paid' ? 'processing' : 'held' } })
+      }
+      if (order.settlement.status === 'paid' && order.settlement.company.status === 'processing') {
+        let proof
+        if (order.settlement.company.expectedFen === 0) proof = { status: 'paid', paidAt: now() }
+        else {
+          proof = await gateway.querySharing(order, true)
+          if (!proof) {
+            requireThat(await gateway.remaining(order) === order.settlement.company.expectedFen, 409,
+              'SETTLEMENT_MANUAL', '公司待解冻金额不一致，请核对微信资金账单')
+            proof = await gateway.unfreeze(order)
+          }
+          requireThat(proof.outOrderNo === order.settlement.company.outOrderNo, 400,
+            'PAYMENT_VERIFICATION_FAILED', '公司解冻原单不匹配')
+        }
+        order = saveSettlement(scope, order.id, { company: { ...order.settlement.company, ...proof }, nextCheckAt: now() + minute })
+      }
+    } catch (error) {
+      const manual = ['SETTLEMENT_MANUAL', 'PAYMENT_VERIFICATION_FAILED', 'PAYMENT_NOT_READY'].includes(error.code) ||
+        ['NO_AUTH', 'RULE_LIMIT', 'PARAM_ERROR'].includes(error.channelCode)
+      const attempts = (order.settlement.attempts || 0) + 1
+      const issue = { ...(manual ? { status: 'manual' } : {}),
+        reason: error.code === 'SETTLEMENT_MANUAL' ? error.message : manual
+          ? '微信分账需要人工核对，收益仍保留，请联系客服' : '微信暂未确认，正在按原单核实，请稍后刷新',
+        lastError: error.channelCode || error.code || 'CHANNEL_UNKNOWN' }
+      order = saveSettlement(scope, order.id, { ...(order.settlement.status === 'paid'
+        ? { company: { ...order.settlement.company, ...issue } } : issue),
+      attempts, nextCheckAt: now() + Math.min(30, 2 ** Math.min(attempts, 5)) * minute })
+      console.warn('sharing reconciliation', error.channelCode || error.code || error.name)
+    }
+    return order
+  }
+
+  function financial(actor, id, operation, input = {}) {
     return serialize(actor.scope, id, async () => {
+      if (['withdraw', 'settlement'].includes(operation)) {
+        let order = expire(actor.scope, id)
+        requireThat(order && (operation === 'withdraw' ? actor.role !== 'sender' && order.runnerId === actor.id : belongs(actor, order)),
+          404, 'ORDER_NOT_FOUND', '找不到该任务')
+        requireThat(order.stage === 'completed' && order.payment?.status === 'paid' && order.settlement &&
+          (mode === 'preview' || gateway?.direct), 409, 'WITHDRAW_NOT_AVAILABLE', '确认送达后才能申请领取收益')
+        if (operation === 'withdraw') {
+          requireThat(input.consent === true, 400, 'CONSENT_REQUIRED', '请确认同意将收款账号交由微信支付核对并接收本单收益')
+          requireThat(mode === 'preview' || recipientMatches(actor, order), 403, 'RECIPIENT_MISMATCH', '收款账户不匹配')
+          if (order.settlement.status === 'available') order = atomic(actor.scope, id, current => ({ ...current,
+            settlement: { ...current.settlement, status: 'processing', consentAt: now(), consentVersion: 'personal-sharing-v1' } }))
+        }
+        return { order: view(actor, await reconcileSettlement(actor.scope, order)) }
+      }
       let current = ownerOrder(actor, id)
       if (operation === 'cancel') {
         current = atomic(actor.scope, id, order => {
@@ -380,9 +518,11 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       if (current.stage === 'awaiting_acceptance') return { order: view(actor, current) }
       if (current.stage !== 'reserved' || current.reserveUntil <= now() + (mode === 'live' ? minute : 0)) throw conflict('锁单已到期或已失效，请刷新任务')
       requireThat(mode === 'preview' || gateway, 503, 'PAYMENT_NOT_READY', '当前微信收款渠道尚未开通')
+      requireThat(!acceptanceOnly || current.acceptanceActorId === actor.id && current.runnerId === actor.id,
+        403, 'ACCEPTANCE_ONLY', '当前体验环境仅开放本人专用验收单收款')
       if (mode === 'live') {
         const runner = runnerByActor(current.runnerId)
-        requireThat(runner?.merchant?.subMchId === current.recipient.subMchId &&
+        requireThat(recipientMatches(runner, current) &&
           (current.preference === 'any' || runner.gender === current.preference),
           409, 'RECIPIENT_NOT_READY', '该接单员的收款资格已变更，请等待重新匹配')
       }
@@ -442,6 +582,13 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   async function maintain() {
     if (mode !== 'live' || !gateway) return
     for (const order of store.pendingOrders(liveScope)) {
+      if (order.settlement) {
+        const current = expire(liveScope, order.id)
+        if (current.settlement.status === 'available' || current.settlement.status === 'manual' ||
+            current.settlement.nextCheckAt > now()) continue
+        await serialize(liveScope, order.id, () => reconcileSettlement(liveScope, lookup(liveScope, order.id)))
+        continue
+      }
       if (order.stage === 'reserved' && order.reserveUntil > now()) continue
       if (order.stage === 'awaiting_acceptance' && order.acceptUntil > now()) continue
       await serialize(liveScope, order.id, async () => {
@@ -472,5 +619,5 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     }).feedback.find(entry => entry.id === feedbackId)
   }
 
-  return { create, dashboard, detail, view, mutate, financial, handleNotice, maintain, canReadImage, resolveFeedback }
+  return { create, createAcceptance, dashboard, detail, view, mutate, financial, handleNotice, maintain, canReadImage, resolveFeedback }
 }

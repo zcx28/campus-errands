@@ -21,6 +21,7 @@ export const paymentLabels = {
   pending: '核实中', paid: '已付款', closed: '已关单',
   refund_requested: '正在核实退款', refund_pending: '退款处理中', refunded: '已退款', refund_exception: '退款异常', refund_closed: '退款已关闭'
 }
+export const incomeLabels = { held: '待确认送达', available: '可提现', processing: '微信核实中', paid: '已到微信零钱', manual: '需人工核对' }
 export const money = fen => '¥' + ((Number(fen) || 0) / 100).toFixed(2)
 export const pad = value => String(value).padStart(2, '0')
 export function dateText(value) {

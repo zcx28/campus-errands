@@ -7,6 +7,7 @@ if (!origin) base = 'http://127.0.0.1:4178/api'
 // #endif
 const sessionKey = 'campus-session:' + base
 export const mode = ref(origin ? 'live' : 'preview')
+export const acceptanceBuild = import.meta.env.VITE_CAMPUS_ACCEPTANCE === 'true'
 let token = uni.getStorageSync(sessionKey) || ''
 let connecting = null
 

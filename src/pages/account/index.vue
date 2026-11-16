@@ -5,7 +5,7 @@ import Screen from '../../components/Screen.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Icon from '../../components/Icon.vue'
 import Avatar from '../../components/Avatar.vue'
-import { api, mode, uploadImage } from '../../lib/api.js'
+import { acceptanceBuild, api, mode, uploadImage } from '../../lib/api.js'
 import { chooseImages, dateText, money, navigate, paymentLabels, state, toast } from '../../lib/presentation.js'
 import { updateNotifications } from '../../lib/notifications.js'
 import { localRecords } from '../../lib/templates.js'
@@ -26,6 +26,7 @@ const profileError = ref('')
 const profileLoaded = ref(false)
 const avatarBusy = ref(false)
 const noticeBusy = ref(false)
+const acceptanceBusy = ref(false)
 const identity = computed(() => dashboard.value?.user)
 const records = type => identity.value ? localRecords(identity.value, type) : null
 const addresses = computed(() => { void localVersion.value; return records('addresses')?.list() || [] })
@@ -89,6 +90,18 @@ function removeAddress(value) {
 function removeFavorite(id) {
   records('favorites').set(favorites.value.filter(item => item.id !== id))
   localVersion.value++
+}
+async function startAcceptance() {
+  if (acceptanceBusy.value) return
+  acceptanceBusy.value = true
+  try {
+    const result = await api('/acceptance-order', 'POST', {})
+    navigate('order', { id: result.order.id })
+  } catch (cause) { toast(cause.message) }
+  finally { acceptanceBusy.value = false }
+}
+function copyAccount() {
+  if (identity.value?.id) uni.setClipboardData({ data: identity.value.id })
 }
 </script>
 
@@ -166,8 +179,18 @@ function removeFavorite(id) {
 
       <view v-else-if="section === 'payment'" class="card pad-card">
         <view class="row"><Icon name="wechat" :size="24" /><text class="strong">按单微信支付</text></view>
-        <text class="block muted prose">任务匹配后，可在订单详情向接单员支付跑腿费。退款原路退回。</text>
+        <text v-if="mode === 'live' && dashboard && !dashboard.paymentAvailable" class="block field-error">当前收款未开放，分账权限核验完成后开启。</text>
+        <text class="block muted prose">任务匹配后向平台商户支付跑腿费。确认送达后，接单员可在钱包领取90%收益，平台收取10%服务费；不足1分的服务费舍去，余数归接单员。微信支付手续费由公司承担。</text>
+        <text class="block muted prose">收益按订单分账到本人微信零钱，请在页面标明的期限前领取。逾期或渠道异常的应付收益保留并转人工核对；取消退款原路退回，接单后请提交问题反馈。</text>
         <text v-if="mode === 'preview'" class="block small muted prose">当前为演示模式，付款和退款只用于验证流程。</text>
+        <view v-if="acceptanceBuild && identity" class="divide stack payment-acceptance">
+          <text class="strong">本人1元支付验收</text>
+          <text class="small muted">复制账户编号，供运营核验并开通本次专用测试单。</text>
+          <text class="small account-code" selectable>{{ identity.id }}</text>
+          <button class="btn btn-outline clickable" @click="copyAccount">复制本账户编号</button>
+          <button v-if="identity.canSelfTest" class="btn btn-brand clickable" :disabled="acceptanceBusy" @click="startAcceptance">{{ acceptanceBusy ? '正在准备' : '打开1元验收单' }}</button>
+          <text v-else class="small muted">本账号尚未获专用自接验收权限。</text>
+        </view>
       </view>
 
       <view v-else-if="section === 'help'" class="card pad-card">
@@ -188,6 +211,8 @@ function removeFavorite(id) {
 .account-avatar { display: block; width: 47px; height: 47px; border-radius: 50%; flex: 0 0 auto; }
 .edit-avatar { width: 72px; height: 72px; }
 .profile-photo { margin-bottom: 4px; }
+.payment-acceptance { margin-top: 16px; padding-top: 16px; }
+.account-code { overflow-wrap: anywhere; }
 .avatar-placeholder { display: flex; align-items: center; justify-content: center; background: #E7E7E7; }
 .record { width: 100%; min-height: 64px; text-align: left; }
 .record .grow, .account-content .grow { overflow-wrap: anywhere; }
