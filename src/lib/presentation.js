@@ -23,6 +23,10 @@ export const paymentLabels = {
 }
 export const incomeLabels = { held: '待确认送达', available: '可提现', processing: '微信核实中', paid: '已到微信零钱', manual: '需人工核对' }
 export const money = fen => '¥' + ((Number(fen) || 0) / 100).toFixed(2)
+export function yuanToFen(value) {
+  const parts = /^(\d{1,3})(?:\.(\d{1,2}))?$/.exec(String(value).trim())
+  return parts ? Number(parts[1]) * 100 + Number((parts[2] || '').padEnd(2, '0')) : 0
+}
 export const pad = value => String(value).padStart(2, '0')
 export function dateText(value) {
   if (!value) return ''

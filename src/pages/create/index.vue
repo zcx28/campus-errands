@@ -6,7 +6,7 @@ import PageHeader from '../../components/PageHeader.vue'
 import Icon from '../../components/Icon.vue'
 import PicturePicker from '../../components/PicturePicker.vue'
 import { api, getDashboard, mode } from '../../lib/api.js'
-import { back, dateText, dateValue, money, pad, preferences, service, services } from '../../lib/presentation.js'
+import { back, dateText, dateValue, money, pad, preferences, service, services, yuanToFen } from '../../lib/presentation.js'
 import { localRecords } from '../../lib/templates.js'
 
 const labels = ['填写任务', '取送与费用', '确认任务']
@@ -29,7 +29,7 @@ const parcel = computed(() => draft.kind !== 'takeaway')
 const pickupChoices = computed(() => points.value?.[draft.kind] || [])
 const dropChoices = computed(() => [...new Set(Object.values(points.value?.destinations || {}).flat())])
 const preferenceLabel = computed(() => preferences.find(item => item.id === draft.preference)?.label)
-const feeFen = computed(() => /^\d{1,3}(\.\d{1,2})?$/.test(String(draft.fee).trim()) ? Math.round(Number(draft.fee) * 100) : 0)
+const feeFen = computed(() => yuanToFen(draft.fee))
 const dueAt = computed(() => new Date(draft.date + 'T' + draft.time + ':00').getTime())
 
 onLoad(query => {

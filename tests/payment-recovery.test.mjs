@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { openStore } from '../server/store.mjs'
 import { createOrders } from '../server/orders.mjs'
+import { ApiError } from '../server/errors.mjs'
 
 function fixture(t) {
   const store = openStore(':memory:')
@@ -76,4 +77,39 @@ test('a successful refund notice during a query preserves the rematch and return
   assert.equal(independent, true)
   assert.equal(result.order?.stage, 'matching', 'stale refund query must not fail or restore an archived payment')
   assert.equal(f.orders.detail(f.owner, f.order.id).stage, 'matching')
+})
+
+test('a minute of unknown refund queries retries the original refund, but not a definitive query rejection', async t => {
+  for (const channelCode of [undefined, 'NO_AUTH']) {
+    const f = fixture(t), attempts = []
+    await f.orders.financial(f.owner, f.order.id, 'pay')
+    await f.orders.financial(f.owner, f.order.id, 'refresh')
+    let unavailable = false
+    f.gateway.queryRefund = async () => {
+      if (!unavailable) return null
+      throw Object.assign(new ApiError(502, 'PAYMENT_CHANNEL_UNAVAILABLE', 'fixture'), { channelCode })
+    }
+    f.gateway.refund = async order => {
+      const { refundId, providerId } = order.payment
+      attempts.push({ refundId, providerId, total: order.feeFen })
+      if (attempts.length === 1) throw new ApiError(502, 'PAYMENT_CHANNEL_UNAVAILABLE', 'fixture')
+      return { refundId, providerId, status: 'refund_pending' }
+    }
+    await f.orders.financial(f.owner, f.order.id, 'cancel')
+    unavailable = true
+    const refresh = () => f.orders.financial(f.owner, f.order.id, 'refresh')
+    await assert.rejects(refresh(), { code: 'PAYMENT_CHANNEL_UNAVAILABLE' })
+    f.advance(59_999)
+    await assert.rejects(refresh(), { code: 'PAYMENT_CHANNEL_UNAVAILABLE' })
+    assert.equal(attempts.length, 1)
+    f.advance(1)
+    if (channelCode) {
+      await assert.rejects(refresh(), { code: 'PAYMENT_CHANNEL_UNAVAILABLE' })
+      assert.equal(attempts.length, 1)
+    } else {
+      assert.equal((await refresh()).order.payment.status, 'refund_pending')
+      assert.equal(attempts.length, 2)
+      assert.deepEqual(attempts[1], attempts[0])
+    }
+  }
 })

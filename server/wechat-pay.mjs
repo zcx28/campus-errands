@@ -132,6 +132,7 @@ export function createWechatPay({ env, now, request = fetch }) {
         ['NOT_ENOUGH', 'USER_ACCOUNT_ABNORMAL'].includes(error?.code)
       const failure = new ApiError(502, rejectedRefund ? 'REFUND_CHANNEL_REJECTED' : 'PAYMENT_CHANNEL_UNAVAILABLE',
         rejectedRefund ? '微信渠道暂无法退款，请联系平台' : '微信支付暂未确认，请查询原单')
+      failure.channelStatus = response.status
       if (signed && /^[A-Z_]{1,64}$/.test(error?.code || '')) failure.channelCode = error.code
       throw failure
     }

@@ -384,7 +384,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       if (payment.status === 'refunded' ||
         (['refund_closed', 'refund_exception'].includes(payment.status) && result.status === 'refund_pending')) return current
       return finishRefund(current, {
-        ...payment, status: result.status, ...(result.refundedAt ? { refundedAt: result.refundedAt } : {})
+        ...payment, status: result.status, refundQueryUnknownAt: null, ...(result.refundedAt ? { refundedAt: result.refundedAt } : {})
       }, current.stage === 'rematch_pending')
     })
   }
@@ -398,8 +398,23 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     if (!gateway) return current
     let proof
     try {
-      proof = await gateway.queryRefund(current)
-      if (!proof && payment.status !== 'refund_exception') proof = await gateway.refund(current)
+      try { proof = await gateway.queryRefund(current) } catch (error) {
+        if (payment.status === 'refund_exception' || error.code !== 'PAYMENT_CHANNEL_UNAVAILABLE' ||
+            error.channelStatus && error.channelStatus < 500 ||
+            error.channelCode && error.channelCode !== 'SYSTEM_ERROR') throw error
+        current = atomic(scope, current.id, order => order.payment?.id === payment.id &&
+          ['refund_requested', 'refund_pending'].includes(order.payment.status)
+          ? { ...order, payment: { ...order.payment, refundQueryUnknownAt: order.payment.refundQueryUnknownAt ?? now() } } : order)
+        if (current.payment?.id !== payment.id || !['refund_requested', 'refund_pending'].includes(current.payment.status)) return current
+        if (now() - current.payment.refundQueryUnknownAt < minute) throw error
+      }
+      if (!proof && payment.status !== 'refund_exception') {
+        current = atomic(scope, current.id, order => order.payment?.id === payment.id &&
+          ['refund_requested', 'refund_pending'].includes(order.payment.status)
+          ? { ...order, payment: { ...order.payment, refundQueryUnknownAt: null } } : order)
+        if (current.payment?.id !== payment.id || !['refund_requested', 'refund_pending'].includes(current.payment.status)) return current
+        proof = await gateway.refund(current)
+      }
     } catch (error) {
       if (error.code !== 'REFUND_CHANNEL_REJECTED') throw error
       proof = { status: 'refund_exception', refundId: payment.refundId, providerId: payment.providerId }

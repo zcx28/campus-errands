@@ -5,6 +5,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createWechatPay } from '../server/wechat-pay.mjs'
+import { createOrders } from '../server/orders.mjs'
+import { openStore } from '../server/store.mjs'
 
 function fixture(t, handler, settings = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'campus-direct-'))
@@ -93,6 +95,56 @@ test('new payments stay disabled until the verified sharing limit covers the pro
   order.feeFen = 101
   order.allocation = { companyFen: 10, runnerFen: 91 }
   await assert.rejects(gateway.create(order), { code: 'FEE_UNSUPPORTED' })
+})
+
+test('two payment submissions for one business order reuse one WeChat order and identical prepay parameters', async t => {
+  const bodies = []
+  const f = fixture(t, ({ method, body, signed }) => {
+    assert.equal(method, 'POST')
+    bodies.push(body)
+    if (bodies.length > 1 && JSON.stringify(body) !== JSON.stringify(bodies[0])) {
+      return signed({ code: 'OUT_TRADE_NO_USED' }, 403)
+    }
+    return signed({ prepay_id: 'original-prepay' })
+  })
+  const store = openStore(':memory:')
+  t.after(() => store.close())
+  const scope = 'live:repeat-prepay'
+  const owner = { id: 'owner', role: 'member', name: '发单人', openId: 'payer-openid', scope }
+  const rider = { id: 'rider', role: 'member', name: '接单员', openId: 'rider-openid', scope, canRun: true }
+  const orders = createOrders(store, { mode: 'live', now: f.now, gateway: f.gateway, liveScope: scope,
+    runnerByActor: () => rider, points: { parcel: ['快递站'], takeaway: [], destinations: { 宿舍区: ['宿舍'] } } })
+  const order = orders.create(owner, { requestId: 'repeat-payment', kind: 'parcel', title: '重复付款测试',
+    feeFen: 100, dueAt: f.now() + 3600000, pickup: '快递站', destination: '宿舍', pickupCode: '001' })
+  orders.mutate(rider, order.id, 'reserve', {})
+  const results = await Promise.all([orders.financial(owner, order.id, 'pay'), orders.financial(owner, order.id, 'pay')])
+  assert.equal(bodies.length, 1)
+  for (const body of bodies) assert.deepEqual(body, bodies[0])
+  assert.equal(results[0].order.payment.id, results[1].order.payment.id)
+  assert.equal(results[0].clientParams.package, 'prepay_id=original-prepay')
+  assert.equal(results[1].clientParams.package, 'prepay_id=original-prepay')
+})
+
+test('unsigned HTTP refund query rejections never trigger the timed original-order retry', async t => {
+  for (const status of [400, 401, 403]) {
+    let submissions = 0
+    const f = fixture(t, ({ method }) => {
+      if (method === 'POST') submissions++
+      return Response.json({ code: 'SIGN_ERROR' }, { status })
+    })
+    const store = openStore(':memory:')
+    t.after(() => store.close())
+    const scope = 'live:refund-query-rejected-' + status
+    const owner = { id: 'owner', role: 'member', scope }
+    const order = { ...f.order, ownerId: owner.id, stage: 'cancelled', dueAt: f.now() + 3600000,
+      payment: { ...f.order.payment, status: 'refund_requested', paidAt: f.now(), providerId: 'original-tx',
+        refundId: f.order.payment.id, refundQueryUnknownAt: f.now() - 60000 } }
+    store.set(scope, 'order', order.id, order)
+    const orders = createOrders(store, { mode: 'live', now: f.now, gateway: f.gateway, liveScope: scope })
+    const failure = await orders.financial(owner, order.id, 'refresh').catch(error => error)
+    assert.equal(submissions, 0, 'HTTP ' + status + ' must not cause any refund POST')
+    assert.equal(failure.channelStatus, status)
+  }
 })
 
 test('sharing binds 90 fen to the rider, then separately unfreezes the company 10 fen with distinct original IDs', async t => {
