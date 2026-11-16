@@ -566,7 +566,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
           ...(mode === 'live' ? { payerOpenId: actor.openId, account: gateway.account } : {})
         }
         store.set(actor.scope, 'paymentRoute', payment.id, { orderId: id })
-        return { ...order, payment }
+        return { ...order, payment, ...(wallet ? { settlementMode: 'wallet' } : {}) }
       })
       if (mode === 'preview') return { order: view(actor, recordPaid(actor.scope, id, current.payment.id, {
         providerId: 'preview-' + current.payment.id, paidAt: now(), paidFen: current.feeFen

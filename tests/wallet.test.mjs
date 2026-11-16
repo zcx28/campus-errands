@@ -8,7 +8,7 @@ import { createServer } from '../server/index.mjs'
 
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWMwdgn9DwADRgHMzSX+5QAAAABJRU5ErkJggg==', 'base64')
 
-async function fixture(t) {
+async function fixture(t, settings = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'campus-wallet-'))
   const merchant = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const wechat = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -24,7 +24,7 @@ async function fixture(t) {
     WECHAT_PAY_PUBLIC_KEY_FILE: write('wechat.pem', wechat.publicKey.export({ type: 'spki', format: 'pem' })),
     WECHAT_PAY_API_V3_KEY_FILE: write('apiv3.txt', '1'.repeat(32)),
     CAMPUS_OPEN_RUNNERS: 'true', CAMPUS_RUNNERS_JSON: JSON.stringify({ owner: { approved: true, acceptance: true } }),
-    CAMPUS_POINTS_JSON: JSON.stringify({ parcel: ['快递站'], takeaway: [], destinations: { 宿舍区: ['宿舍'] } })
+    CAMPUS_POINTS_JSON: JSON.stringify({ parcel: ['快递站'], takeaway: [], destinations: { 宿舍区: ['宿舍'] } }), ...settings
   }
   const trades = new Map(), transfers = new Map(), requests = []
   const channel = { loseCreate: false, state: 'WAIT_USER_CONFIRM', queryError: false }
@@ -44,6 +44,10 @@ async function fixture(t) {
     requests.push({ path: url.pathname, method: options.method, body })
     if (url.pathname === '/v3/pay/transactions/jsapi') {
       assert.equal(body.settle_info, undefined, 'wallet payments must not freeze funds for profit sharing')
+      if (trades.has(body.out_trade_no)) {
+        const original = requests.find(row => row.path === url.pathname && row.body?.out_trade_no === body.out_trade_no).body
+        if (JSON.stringify(original) !== JSON.stringify(body)) return signed({ code: 'OUT_TRADE_NO_USED' }, 403)
+      }
       trades.set(body.out_trade_no, { ...body, transaction_id: 'tx-' + body.out_trade_no, trade_type: 'JSAPI',
         trade_state: 'SUCCESS', success_time: stamp() })
       return signed({ prepay_id: 'prepay-' + body.out_trade_no })
@@ -139,6 +143,7 @@ test('a cumulative withdrawal freezes 181 fen once, awaits WeChat confirmation, 
   const attempts = await Promise.all([f.api('/wallet/withdrawals', f.rider, body), f.api('/wallet/withdrawals', f.rider, body)])
   assert.ok(attempts.every(row => row.status === 200))
   const withdrawal = attempts[0].data.withdrawal
+  assert.equal(withdrawal.requestId, 'withdraw-original')
   assert.equal(withdrawal.amountFen, 181)
   assert.equal(withdrawal.state, 'WAIT_USER_CONFIRM')
   assert.equal(withdrawal.status, 'processing')
@@ -276,4 +281,22 @@ test('the default background timer recovers a successful transfer without a call
   }
   assert.equal(wallet.paidFen, 90)
   assert.equal(wallet.processingFen, 0)
+})
+
+test('an old reserved order without a payment switches to the wallet atomically on its first payment', async t => {
+  const f = await fixture(t, { CAMPUS_WECHAT_PAY: 'direct_v3', CAMPUS_PROFIT_SHARING_MAX_BPS: '9000' })
+  const created = await f.api('/orders', f.owner, { requestId: 'before-wallet', kind: 'parcel', title: '切换前锁单',
+    feeFen: 100, dueAt: Date.parse(f.stamp()) + 3600000, pickup: '快递站', destination: '宿舍', pickupCode: '001' })
+  assert.equal(created.status, 201)
+  const id = created.data.order.id
+  assert.equal((await f.act(id, 'reserve', f.rider)).status, 200)
+  f.env.CAMPUS_WECHAT_PAY = 'direct_wallet_v3'
+  await f.restart()
+  const submissions = await Promise.all([f.act(id, 'pay'), f.act(id, 'pay')])
+  assert.ok(submissions.every(row => row.status === 200))
+  assert.equal(submissions[0].data.order.payment.id, submissions[1].data.order.payment.id)
+  assert.equal((await f.act(id, 'refresh')).data.order.stage, 'awaiting_acceptance')
+  assert.equal(f.trades.size, 1)
+  assert.equal(f.requests.filter(row => row.path === '/v3/pay/transactions/jsapi').length, 1)
+  assert.equal(f.requests.some(row => row.path.includes('profitsharing')), false)
 })

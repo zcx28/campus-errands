@@ -15,7 +15,7 @@ export function createWallet(store, { mode, now, gateway, liveScope }) {
   })
 
   function withdrawalView(record) {
-    return { id: record.id, amountFen: record.amountFen, status: record.status, state: record.state,
+    return { id: record.id, requestId: record.requestId, amountFen: record.amountFen, status: record.status, state: record.state,
       createdAt: record.createdAt, paidAt: record.paidAt, reason: record.reason, providerId: record.providerId,
       ...(record.status === 'processing' && record.state === 'WAIT_USER_CONFIRM' && record.packageInfo ? {
         clientParams: { appId: record.account.appId, mchId: record.account.mchId, package: record.packageInfo }
@@ -51,10 +51,11 @@ export function createWallet(store, { mode, now, gateway, liveScope }) {
         .filter(row => row.actorId === actor.id).sort((a, b) => b.createdAt - a.createdAt).map(withdrawalView) }
   }
 
-  function apply(scope, id, proof) {
+  function apply(scope, id, proof, audit) {
     return change(scope, id, current => {
       requireThat(proof.id === id && (!current.providerId || current.providerId === proof.providerId),
         400, 'PAYMENT_VERIFICATION_FAILED', '提现原单不匹配')
+      if (audit) store.insert(scope, 'walletNotice', audit.id, audit)
       if (terminal.has(current.status)) return current
       const finished = proof.confirmed && ['SUCCESS', 'FAIL', 'CANCELLED'].includes(proof.state)
       const paid = proof.state === 'SUCCESS'
@@ -137,7 +138,7 @@ export function createWallet(store, { mode, now, gateway, liveScope }) {
         503, 'TRANSFER_NOT_READY', '当前微信零钱提现尚未开放，收益仍保留')
       const amountFen = view(actor).withdrawableFen
       requireThat(amountFen >= 10, 409, 'INSUFFICIENT_BALANCE', '可提现收益满0.10元后再申请')
-      const next = { id, actorId: actor.id, openId: actor.openId, amountFen, createdAt: now(),
+      const next = { id, requestId: input.requestId, actorId: actor.id, openId: actor.openId, amountFen, createdAt: now(),
         account: gateway?.account || { appId: 'preview', mchId: 'preview' },
         status: 'processing', state: 'CREATED', consentVersion: 'wallet-transfer-v1', consentAt: now() }
       if (mode !== 'preview') next.request = gateway.transferBody(next)
@@ -160,7 +161,13 @@ export function createWallet(store, { mode, now, gateway, liveScope }) {
     const notice = gateway.decodeNotice('transfer', headers, raw)
     const record = lookup(liveScope, notice.tradeNo)
     requireThat(record, 400, 'PAYMENT_VERIFICATION_FAILED', '未找到原提现单')
-    apply(liveScope, record.id, gateway.validateTransfer(record, notice.data, 'notice'))
+    const proof = gateway.validateTransfer(record, notice.data, 'notice')
+    apply(liveScope, record.id, proof, {
+      id: createHash('sha256').update(raw).digest('hex'), withdrawalId: record.id, at: now(),
+      raw: raw.toString('base64'), requestId: String(headers['request-id'] || '').slice(0, 160),
+      headers: Object.fromEntries(['wechatpay-timestamp', 'wechatpay-nonce', 'wechatpay-serial', 'wechatpay-signature']
+        .map(key => [key, headers[key]]))
+    })
   }
 
   async function maintain() {

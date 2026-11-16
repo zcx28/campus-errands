@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { onHide, onShow, onUnload } from '@dcloudio/uni-app'
 import Screen from '../../components/Screen.vue'
 import PageHeader from '../../components/PageHeader.vue'
@@ -14,11 +14,22 @@ const records = computed(() => (dashboard.value?.wallet || []).filter(row => row
 const runner = computed(() => direction.value === 'income')
 const earningsWallet = computed(() => dashboard.value?.earningsWallet)
 const withdrawals = computed(() => earningsWallet.value?.withdrawals || [])
+const legacyBalances = computed(() => dashboard.value?.walletSummary || {})
+const hasLegacyBalance = computed(() => ['availableFen', 'processingFen', 'paidFen', 'manualFen']
+  .some(key => legacyBalances.value[key] > 0))
 const balances = computed(() => earningsWallet.value || dashboard.value?.walletSummary || {})
 const total = computed(() => runner.value ? balances.value.availableFen || 0 : records.value
   .filter(row => row.status !== 'refunded').reduce((sum, row) => sum + row.amountFen, 0))
 const busy = ref('')
 const operationError = ref('')
+const withdrawalKey = computed(() => 'campus-wallet-request:' + dashboard.value?.user?.id)
+watch([() => dashboard.value?.user?.id, withdrawals], ([id, records]) => {
+  if (!id) return
+  const requestId = uni.getStorageSync(withdrawalKey.value)
+  if (requestId && records.some(row => row.requestId === requestId && ['paid', 'failed'].includes(row.status))) {
+    uni.removeStorageSync(withdrawalKey.value)
+  }
+}, { immediate: true })
 let timer
 onShow(() => {
   clearInterval(timer)
@@ -46,7 +57,7 @@ async function withdrawWallet(record) {
   if (busy.value) return
   busy.value = record?.id || 'wallet'
   operationError.value = ''
-  const key = 'campus-wallet-request:' + dashboard.value.user.id
+  const key = withdrawalKey.value
   try {
     if (mode.value === 'live' && !supportsWechatTransfer()) throw new Error('请更新微信，并在小程序内确认收款')
     let result
@@ -60,6 +71,7 @@ async function withdrawWallet(record) {
         uni.setStorageSync(key, requestId)
       }
       result = await api('/wallet/withdrawals', 'POST', { requestId, consent: true })
+      if (result.withdrawal.requestId) uni.setStorageSync(key, result.withdrawal.requestId)
     }
     if (result.withdrawal.clientParams) {
       try { await receiveInWechat(result.withdrawal.clientParams) } catch (cause) {
@@ -68,7 +80,9 @@ async function withdrawWallet(record) {
       }
       result = await api('/wallet/withdrawals/' + result.withdrawal.id + '/refresh', 'POST', {})
     }
-    if (['paid', 'failed'].includes(result.withdrawal.status)) uni.removeStorageSync(key)
+    if (['paid', 'failed'].includes(result.withdrawal.status) && uni.getStorageSync(key) === result.withdrawal.requestId) {
+      uni.removeStorageSync(key)
+    }
     await refresh()
     toast(result.withdrawal.status === 'paid' ? (mode.value === 'preview' ? '演示提现完成' : '微信已确认到账')
       : result.withdrawal.status === 'failed' ? '金额已退回收益钱包' : '提现金额已保留，请查看进度')
@@ -80,6 +94,8 @@ async function withdrawWallet(record) {
 
 const withdrawalLabel = record => record.status === 'paid' ? '已到微信零钱' : record.status === 'failed'
   ? '已退回收益钱包' : record.status === 'manual' ? '需人工核对' : record.state === 'WAIT_USER_CONFIRM' ? '待确认收款' : '微信核实中'
+const ledgerLabels = { income: '收益入账', withdrawal_freeze: '申请提现', withdrawal_paid: '提现到账', withdrawal_return: '提现退回' }
+const ledgerAmounts = { income: '+', withdrawal_freeze: '冻结 ', withdrawal_paid: '到账 ', withdrawal_return: '退回 ' }
 </script>
 
 <template>
@@ -113,6 +129,13 @@ const withdrawalLabel = record => record.status === 'paid' ? '已到微信零钱
           <button class="btn btn-brand clickable" @click="navigate('account', { section: 'payment' })"><Icon name="wechat" tone="white" :size="17" />微信支付</button>
         </view>
       </view>
+      <view v-if="operationError" class="field-error" role="alert">{{ operationError }}</view>
+      <view v-if="runner && earningsWallet && hasLegacyBalance" class="card pad-card section-gap legacy-wallet">
+        <text class="section-title">历史通道收益</text>
+        <text class="block small">可领取 {{ money(legacyBalances.availableFen) }} · 处理中 {{ money(legacyBalances.processingFen) }}</text>
+        <text class="block small">已到账 {{ money(legacyBalances.paidFen) }} · 待人工核对 {{ money(legacyBalances.manualFen) }}</text>
+        <text class="block tiny muted">这些旧单收益保留原通道，在下方原订单入口处理，未计入新钱包提现金额。</text>
+      </view>
       <view v-if="runner && earningsWallet && withdrawals.length" class="section-gap">
         <text class="section-title">提现记录</text>
         <view class="stack">
@@ -125,9 +148,17 @@ const withdrawalLabel = record => record.status === 'paid' ? '已到微信零钱
           </view>
         </view>
       </view>
+      <view v-if="runner && earningsWallet && earningsWallet.ledger.length" class="section-gap wallet-ledger">
+        <text class="section-title">钱包流水</text>
+        <view class="stack">
+          <view v-for="entry in earningsWallet.ledger" :key="entry.id" class="card pad-card">
+            <view class="row between"><text class="strong">{{ ledgerLabels[entry.kind] }}</text><text class="strong money">{{ ledgerAmounts[entry.kind] }}{{ money(entry.amountFen) }}</text></view>
+            <text class="block small muted">{{ dateText(entry.at) }} · {{ entry.title }}</text>
+          </view>
+        </view>
+      </view>
       <view class="section-gap">
         <text class="section-title">近期账单</text>
-        <view v-if="operationError" class="field-error" role="alert">{{ operationError }}</view>
         <view v-if="error" class="field-error" role="alert">{{ error }}<button class="empty-link clickable" @click="refresh">重试</button></view>
         <view v-else-if="records.length" class="stack">
           <view v-for="record in records" :key="record.entryId" class="card row bill-card">
