@@ -102,7 +102,7 @@ test('two payment submissions for one business order reuse one WeChat order and 
   const f = fixture(t, ({ method, body, signed }) => {
     assert.equal(method, 'POST')
     bodies.push(body)
-    if (bodies.length > 1 && JSON.stringify(body) !== JSON.stringify(bodies[0])) {
+    if (bodies.length > 1 && body.out_trade_no === bodies[0].out_trade_no && JSON.stringify(body) !== JSON.stringify(bodies[0])) {
       return signed({ code: 'OUT_TRADE_NO_USED' }, 403)
     }
     return signed({ prepay_id: 'original-prepay' })

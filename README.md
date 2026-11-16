@@ -49,6 +49,7 @@ node tests/browser-smoke.mjs
 - 真机构建令`CAMPUS_WECHAT_APP_ID`等于实际AppID、`VITE_CAMPUS_API_ORIGIN`等于校园HTTPS API前缀（例如`https://api.example/campus`）。`WECHAT_PAY_NOTIFY_ORIGIN`使用相同前缀，支付/退款通知最终为`/campus/api/wechat/pay-notify`和`/campus/api/wechat/refund-notify`，须落入保存该原单的后端。
 - 领取按原支付单分账，个人成功后才单独解冻公司净额；固定两种不同原单号，超时/重启先查询，不重复出款。渠道未结算时保留处理中并定时补查。原订单默认冻结30天，本版留一天人工缓冲；超过线上期限或渠道失败仍保留应付收入，运营人工核对。平台不提供充值或长期余额消费。
 - 最终核对用户实付100分、微信个人90分成功明细及零钱账单、公司净额解冻回执与实际手续费账单。原单剩余资金差额需与微信账单复核。仍需核实本小程序的发货管理与结算周期，不能承诺当日到账；真实支付、退款、个人到账和公司结算未验收时保持“未完成”。
+- 本轮44项测试、独立复审、真实echo、隔离部署与版本上传的证据及未完成项见[支付验收记录](wxpay-docs/代码质量检测报告.md)。当前商户无法设到90%，真实收款仍关闭；备域预热、日账单自动对账及可用性保障也未作为正式上线通过。
 - 问题反馈由有权限的后端主机操作者处理：`node --env-file=.env scripts/feedback.mjs list` 查看待处理记录，`node --env-file=.env scripts/feedback.mjs set <订单号> <反馈号> 已处理` 更新订单里的状态。真实退款异常依微信商户平台核实。
 
 收藏、常用地址和周期模板当前保存在本机。周期模板用于再次预填发单。界面设计及对应样式见 [DESIGN.md](DESIGN.md)。

@@ -1,0 +1,30 @@
+[
+  {
+    "title": "付款码支付-状态不明须查单并撤销",
+    "规则": "不适用",
+    "规则依据": "只接入小程序JSAPI；没有付款码支付/撤销能力。",
+    "测试用例": "不适用",
+    "测试依据": "项目不存在付款码业务。"
+  },
+  {
+    "title": "退款-非成功须查单并原单重试",
+    "规则": "通过",
+    "规则依据": "server/orders.mjs:392 先queryRefund，查无单沿用原refundId/transactionId/金额；不确定查询时间持久化，60秒后用同一单重试；明确渠道拒绝不按未知重试。后台默认25秒扫描。",
+    "测试用例": "无",
+    "测试依据": ""
+  },
+  {
+    "title": "通用-付款按钮防抖避免连续调起两次支付",
+    "规则": "通过",
+    "规则依据": "src/pages/order/index.vue:103 同步busy防重入，付款按钮disabled并显示处理中；finally恢复。server/orders.mjs:508 单业务订单串行并复用payment.id与prepayId。",
+    "测试用例": "通过",
+    "测试依据": "tests/wechat-direct.test.mjs：对同一持久业务单调用两次orders.financial(pay)，仅在实际适配器fetch边界mock微信；mock接收POST一次，记录完整body，两次结果相同payment.id与prepay_id。若同一单再次body不同，mock会返回403/OUT_TRADE_NO_USED；没有直接调用mock或改业务调度。"
+  },
+  {
+    "title": "通用-没收到回调或回调出错须查单",
+    "规则": "通过",
+    "规则依据": "server/index.mjs:207 默认25秒定时，server/store.mjs:42 持久扫描待处理单，server/orders.mjs:602 含有效期内pending付款；到期查原单并关单，错误回调400而不记支付成功。",
+    "测试用例": "无",
+    "测试依据": ""
+  }
+]
