@@ -1,23 +1,28 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import Screen from '../../components/Screen.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Icon from '../../components/Icon.vue'
-import { mode, role } from '../../lib/api.js'
+import { mode } from '../../lib/api.js'
 import { dateText, money, navigate, paymentLabels } from '../../lib/presentation.js'
 import { useDashboard } from '../../lib/useDashboard.js'
 
 const { dashboard, error, loading, refresh } = useDashboard()
-const records = computed(() => dashboard.value?.wallet || [])
+const direction = ref('expense')
+const records = computed(() => (dashboard.value?.wallet || []).filter(row => row.direction === direction.value))
 const total = computed(() => records.value.filter(row => row.status !== 'refunded')
   .reduce((sum, row) => sum + (runner.value ? row.feeFen : row.paidFen), 0))
-const runner = computed(() => role.value === 'runner')
+const runner = computed(() => direction.value === 'income')
 </script>
 
 <template>
   <Screen tab="wallet">
     <PageHeader :user="dashboard?.user" />
     <view class="gutter wallet-content">
+      <view class="card subnav wallet-tabs">
+        <button :class="{ selected: direction === 'expense' }" class="clickable" @click="direction = 'expense'">支出</button>
+        <button :class="{ selected: direction === 'income' }" class="clickable" @click="direction = 'income'">收入</button>
+      </view>
       <view class="wallet-card">
         <button class="summary-link row between clickable" aria-label="查看微信支付说明" @click="navigate('account', { section: 'payment' })">
           <text class="summary-label">{{ runner ? '已付款订单金额' : '累计实付' }}</text>
@@ -55,6 +60,7 @@ const runner = computed(() => role.value === 'runner')
 
 <style scoped>
 .wallet-content { padding-top: 22px; }
+.wallet-tabs { margin-bottom: 12px; }
 .wallet-card { position: relative; isolation: isolate; overflow: hidden; border-radius: 16px; background: #F7F7F7; padding: 16px; box-shadow: 0 5px 8px rgba(34, 28, 28, .10); }
 .wallet-card::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 42%; background: #E7E7E7; clip-path: polygon(43% 0, 100% 0, 100% 100%, 0 100%); }
 .summary-link { display: flex; width: 100%; text-align: left; }

@@ -19,10 +19,14 @@ function field(value, label, max, required = false) {
   return text
 }
 
-export function createOrders(store, { now, mode, gateway, liveScope, runnerByActor, points }) {
+export function createOrders(store, { now, mode, gateway, liveScope, runnerByActor, points, onChange }) {
   const queue = new Map()
   const lookup = (scope, id) => store.get(scope, 'order', id)
-  const save = (scope, order) => store.set(scope, 'order', order.id, { ...order, updatedAt: now() })
+  const save = (scope, order) => {
+    const current = store.set(scope, 'order', order.id, { ...order, updatedAt: now() })
+    onChange?.(scope, current)
+    return current
+  }
   const atomic = (scope, id, fn) => store.transaction(() => {
     const prior = lookup(scope, id)
     requireThat(prior, 404, 'ORDER_NOT_FOUND', '找不到该任务')
@@ -44,7 +48,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   }
 
   function create(actor, input) {
-    requireThat(actor.role === 'sender', 403, 'SENDER_REQUIRED', '请切换到发单人')
+    requireThat(['sender', 'member'].includes(actor.role), 403, 'SENDER_REQUIRED', '当前身份无法发布任务')
     const requestId = field(input.requestId, '发单编号', 90, true)
     const id = digest(actor.id + ':' + requestId)
     return store.transaction(() => {
@@ -52,7 +56,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       if (prior) return prior
       const { kind, feeFen, dueAt, area } = input
       if (typeof kind !== 'string' || !Object.hasOwn(serviceNames, kind)) throw invalid('请选择任务类型')
-      if (!areas.includes(area)) throw invalid('请选择送达区域')
+      if (area != null && !areas.includes(area)) throw invalid('送达区域无效')
       if (!Number.isSafeInteger(feeFen) || feeFen < 1 || feeFen > 10000) {
         throw invalid('跑腿费须在 ¥0.01 至 ¥100.00 之间')
       }
@@ -69,13 +73,12 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       if (kind === 'takeaway' && (!Number.isSafeInteger(portions) || portions < 1 || portions > 30)) {
         throw invalid('取餐份数须为 1 至 30 的整数')
       }
-      if (!images.length && !pickupCode && !tail) throw invalid(kind === 'parcel'
-        ? '请填写取件码或上传取件凭证' : '请填写手机尾号或上传订单截图')
+      if (kind === 'parcel' && !images.length && !pickupCode) throw invalid('请填写取件码或上传取件凭证')
       const contact = field(input.contact, '联系电话', 20)
       if (contact && !/^[0-9+\- ]{7,20}$/.test(contact)) throw invalid('请检查联系电话')
       const pickup = field(input.pickup, kind === 'parcel' ? '取件地点' : '取餐地点', 120, true)
       const destination = field(input.destination, '送达地址', 120, true)
-      if (mode === 'live' && (!points[kind].includes(pickup) || !points.destinations[area]?.includes(destination))) {
+      if (mode === 'live' && (!points[kind].includes(pickup) || !Object.values(points.destinations).some(list => list.includes(destination)))) {
         throw invalid('请选择服务范围内的取送点位')
       }
       return save(actor.scope, {
@@ -114,27 +117,34 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   }
 
   function belongs(actor, order) {
+    if (actor.role === 'member') return order.ownerId === actor.id || order.runnerId === actor.id
     return actor.role === 'runner' ? order.runnerId === actor.id : order.ownerId === actor.id
   }
 
   function eligible(actor, order) {
-    return actor.role === 'runner' && actor.canRun && actor.id !== order.ownerId &&
+    return ['runner', 'member'].includes(actor.role) && actor.canRun && actor.id !== order.ownerId &&
       (mode === 'preview' || !!(gateway && actor.merchant && actor.merchant.subMchId !== gateway.account.spMchId)) &&
       (order.preference === 'any' || order.preference === actor.gender)
   }
 
   function view(actor, order) {
-    const privateAccess = actor.role === 'sender'
-      ? order.ownerId === actor.id
-      : order.runnerId === actor.id && fulfillment.has(order.stage)
+    const owner = actor.role !== 'runner' && order.ownerId === actor.id
+    const runner = actor.role !== 'sender' && order.runnerId === actor.id
+    const privateAccess = owner || (runner && fulfillment.has(order.stage))
     const result = {
       id: order.id, title: order.title, kind: order.kind, campus: order.campus,
       area: order.area, feeFen: order.feeFen, dueAt: order.dueAt, preference: order.preference,
-      stage: order.stage, createdAt: order.createdAt, updatedAt: order.updatedAt
+      stage: order.stage, createdAt: order.createdAt, updatedAt: order.updatedAt,
+      isOwner: owner, isRunner: runner, canReserve: order.stage === 'matching' && eligible(actor, order)
     }
+    if (actor.role === 'member') Object.assign(result, {
+      pickup: order.pickup, destination: order.destination, note: order.note, portions: order.portions
+    })
     if (!belongs(actor, order)) return result
     Object.assign(result, {
+      pickup: order.pickup, destination: order.destination, note: order.note, portions: order.portions,
       runnerName: order.runnerName, runnerId: order.runnerId, ownerName: order.ownerName,
+      runnerAvatarId: order.runnerId && store.get(actor.scope, 'account', order.runnerId)?.avatarId,
       reserveUntil: order.reserveUntil, acceptUntil: order.acceptUntil,
       recipientName: order.recipient?.displayName,
       events: order.events, feedback: order.feedback, messages: order.messages || [], review: order.review,
@@ -144,8 +154,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
       }
     })
     if (privateAccess) Object.assign(result, {
-      pickup: order.pickup, destination: order.destination, note: order.note, contact: order.contact,
-      pickupCode: order.pickupCode, tail: order.tail, portions: order.portions,
+      contact: order.contact, pickupCode: order.pickupCode, tail: order.tail,
       images: order.images, deliveryImages: order.deliveryImages
     })
     return result
@@ -154,7 +163,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   function detail(actor, id) {
     const order = expire(actor.scope, id)
     requireThat(order && (belongs(actor, order) ||
-      (order.stage === 'matching' && order.dueAt > now() && eligible(actor, order))),
+      (order.stage === 'matching' && order.dueAt > now() && (actor.role === 'member' || eligible(actor, order)))),
     404, 'ORDER_NOT_FOUND', '找不到该任务')
     return view(actor, order)
   }
@@ -166,17 +175,21 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     const own = items.filter(order => belongs(actor, order))
     const wallet = items.flatMap(order => [
       ...(belongs(actor, order) ? [{ payment: order.payment }] : []),
-      ...(order.pastPayments || []).filter(entry => actor.role === 'sender'
-        ? order.ownerId === actor.id : entry.runnerId === actor.id)
+      ...(order.pastPayments || []).filter(entry => actor.role === 'member'
+        ? order.ownerId === actor.id || entry.runnerId === actor.id
+        : actor.role === 'sender' ? order.ownerId === actor.id : entry.runnerId === actor.id)
     ].filter(({ payment }) => payment?.paidAt).map(({ payment }) => ({
       id: order.id, paymentId: payment.id, title: order.title, kind: order.kind,
       feeFen: order.feeFen, paidFen: payment.paidFen ?? order.feeFen, at: payment.paidAt,
+      direction: actor.role !== 'runner' && order.ownerId === actor.id ? 'expense' : 'income',
       status: payment.status, channel: payment.channel, openable: belongs(actor, order)
     }))).sort((a, b) => b.at - a.at)
     return {
-      user: { id: actor.id, name: actor.name, avatar: actor.avatar, role: actor.role, canRun: actor.canRun },
+      user: { id: actor.id, name: actor.name, avatar: actor.avatar, avatarId: actor.avatarId,
+        legacyPreview: actor.legacyPreview, role: actor.role, canRun: actor.canRun },
       orders: own.map(order => view(actor, order)),
-      hall: items.filter(order => order.stage === 'matching' && order.dueAt > now() && eligible(actor, order))
+      hall: items.filter(order => order.stage === 'matching' && order.dueAt > now() &&
+        (actor.role === 'member' ? order.ownerId !== actor.id : eligible(actor, order)))
         .map(order => view(actor, order)),
       wallet,
       paymentAvailable: mode === 'preview' || !!gateway,
@@ -187,8 +200,8 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   function mutate(actor, id, operation, input) {
     expire(actor.scope, id)
     const order = atomic(actor.scope, id, current => {
-      const owner = actor.role === 'sender' && current.ownerId === actor.id
-      const runner = actor.role === 'runner' && current.runnerId === actor.id
+      const owner = actor.role !== 'runner' && current.ownerId === actor.id
+      const runner = actor.role !== 'sender' && current.runnerId === actor.id
       if (operation === 'reserve') {
         requireThat(eligible(actor, current), 403, 'RUNNER_INELIGIBLE', '当前身份无法锁定这个任务')
         if (current.stage !== 'matching' || current.dueAt <= now() + minute) throw conflict()
@@ -215,14 +228,14 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
         const messages = current.messages || []
         requireThat(messages.length < 100, 409, 'MESSAGE_LIMIT', '本单消息已达上限')
         return { ...current, messages: [...messages, {
-          id: randomUUID(), role: actor.role, text: field(input.message, '消息', 200, true), at: now()
+          id: randomUUID(), role: owner ? 'sender' : 'runner', text: field(input.message, '消息', 200, true), at: now()
         }] }
       }
       if (operation === 'feedback' && fulfillment.has(current.stage)) {
         requireThat(current.feedback.length < 12, 409, 'FEEDBACK_LIMIT', '本单反馈已达上限，请查看已提交的记录')
         const message = field(input.message, '问题说明', 300, true)
         return { ...current, feedback: [...current.feedback, {
-          id: randomUUID(), role: actor.role, message, at: now(), status: '已提交'
+          id: randomUUID(), role: owner ? 'sender' : 'runner', message, at: now(), status: '已提交'
         }] }
       }
       if (operation === 'review' && owner && current.stage === 'completed') {
@@ -244,7 +257,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
 
   function ownerOrder(actor, id) {
     const current = expire(actor.scope, id)
-    requireThat(actor.role === 'sender' && current?.ownerId === actor.id, 404,
+    requireThat(actor.role !== 'runner' && current?.ownerId === actor.id, 404,
       'ORDER_NOT_FOUND', '找不到该任务')
     return current
   }
@@ -257,7 +270,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
         return current
       }
       const payment = { ...current.payment, status: 'paid', ...proof }
-      if (current.stage === 'cancelled' || current.payment.expiresAt <= now()) {
+      if (current.stage === 'cancelled' || proof.paidAt >= current.payment.expiresAt || current.dueAt <= now()) {
         payment.status = 'refund_requested'
         payment.refundId = current.payment.id
         return current.stage === 'cancelled'
@@ -441,9 +454,10 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
 
   function canReadImage(actor, id, image) {
     if (image.owner === actor.id) return true
+    if (image.purpose === 'avatar') return store.list(actor.scope, 'account').some(person => person.avatarId === id)
     return store.list(actor.scope, 'order').some(order => {
-      const owner = actor.role === 'sender' && order.ownerId === actor.id
-      const runner = actor.role === 'runner' && order.runnerId === actor.id && fulfillment.has(order.stage)
+      const owner = actor.role !== 'runner' && order.ownerId === actor.id
+      const runner = actor.role !== 'sender' && order.runnerId === actor.id && fulfillment.has(order.stage)
       return (owner || runner) && (order.images.includes(id) || order.deliveryImages.includes(id))
     })
   }

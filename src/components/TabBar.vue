@@ -1,14 +1,12 @@
 <script setup>
-import { computed } from 'vue'
 import Icon from './Icon.vue'
-import { role } from '../lib/api.js'
 import { goTab } from '../lib/presentation.js'
 defineProps({ active: String, nested: Boolean })
-const tabs = computed(() => [
-  { id: 'home', name: role.value === 'runner' ? '接单大厅' : '首页', icon: 'home' },
+const tabs = [
+  { id: 'home', name: '首页', icon: 'home' },
   { id: 'wallet', name: '钱包', icon: 'wallet' },
   { id: 'profile', name: '我的', icon: 'person' }
-])
+]
 </script>
 
 <template>

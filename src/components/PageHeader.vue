@@ -1,7 +1,8 @@
 <script setup>
 import Icon from './Icon.vue'
+import Avatar from './Avatar.vue'
 import { back, navigate } from '../lib/presentation.js'
-import { mode, role } from '../lib/api.js'
+import { mode } from '../lib/api.js'
 defineProps({ user: Object, title: String, backButton: Boolean, notify: { type: Boolean, default: true } })
 </script>
 
@@ -12,11 +13,10 @@ defineProps({ user: Object, title: String, backButton: Boolean, notify: { type: 
       <text class="head-title">{{ title }}</text>
     </view>
     <view v-else class="row head-group grow">
-      <image v-if="mode === 'preview'" class="avatar" :src="'/static/art/' + (user?.avatar || (role === 'runner' ? 'runner' : 'avatar')) + '.webp'" mode="aspectFill" :webp="true" />
-      <view v-else class="avatar avatar-placeholder"><Icon name="person" :size="20" /></view>
+      <Avatar class="avatar" :user="user" />
       <view class="greet">
         <text class="block">你好，</text>
-        <text class="block strong">{{ user?.name || (mode === 'preview' ? (role === 'runner' ? '陈同学' : '林同学') : '校园用户') }}</text>
+        <text class="block strong">{{ user?.name || '校园用户' }}</text>
       </view>
     </view>
     <view class="row head-tools">
@@ -33,8 +33,7 @@ defineProps({ user: Object, title: String, backButton: Boolean, notify: { type: 
 .head-group { gap: 9px; }
 .head-tools { gap: 4px; }
 .avatar { display: block; width: 39px; height: 39px; border-radius: 50%; background: #E9E9E9; flex: 0 0 auto; }
-.avatar-placeholder { display: flex; align-items: center; justify-content: center; }
-.greet { font-size: 14px; line-height: 1.16; }
+.greet { font-size: 14px; line-height: 1.16; min-width: 0; overflow-wrap: anywhere; }
 .head-title { display: block; font-size: 16px; font-weight: 700; }
 .icon-button { display: flex; align-items: center; justify-content: center; width: 40px; min-height: 42px; }
 .head-group .icon-button { margin-left: -10px; width: 34px; }

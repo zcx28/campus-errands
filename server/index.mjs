@@ -3,15 +3,19 @@ import { pathToFileURL, fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
+import sharp from 'sharp'
 import { openStore } from './store.mjs'
 import { ApiError, requireThat } from './errors.mjs'
-import { areas, createSessions } from './session.mjs'
+import { areas, createSessions, previewScope } from './session.mjs'
 import { createOrders } from './orders.mjs'
 import { createWechatPay, notices } from './wechat-pay.mjs'
+import { createProfiles } from './profile.mjs'
+import { createNotifications } from './notifications.mjs'
 
 const defaultFile = fileURLToPath(new URL('../.runtime/preview.sqlite', import.meta.url))
 const dist = fileURLToPath(new URL('../dist/build/h5/', import.meta.url))
 const imageLimit = 4 * 1024 * 1024
+const imagePixelLimit = 25_000_000
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -71,7 +75,8 @@ async function saveImage(req, actor, store) {
     throw new ApiError(400, 'INVALID_IMAGE', '请重新选择照片')
   }
   const purpose = form.get('purpose')
-  requireThat((purpose === 'pickup' && actor.role === 'sender') || (purpose === 'delivery' && actor.role === 'runner'),
+  requireThat(purpose === 'avatar' || (purpose === 'pickup' && actor.role !== 'runner') ||
+    (purpose === 'delivery' && actor.role !== 'sender'),
     403, 'INVALID_PURPOSE', '当前身份无法上传该凭证')
   const file = form.get('file')
   requireThat(file instanceof File && file.size > 0 && file.size <= imageLimit, 400,
@@ -79,6 +84,13 @@ async function saveImage(req, actor, store) {
   const data = Buffer.from(await file.arrayBuffer())
   const mime = detectedType(data)
   requireThat(mime, 400, 'INVALID_IMAGE', '请选择 JPG、PNG 或 WebP 照片')
+  try {
+    // Force pixel decoding without allocating a full-size output buffer.
+    await sharp(data, { limitInputPixels: imagePixelLimit, animated: true })
+      .resize(1, 1, { fit: 'fill', fastShrinkOnLoad: false }).raw().toBuffer()
+  } catch {
+    throw new ApiError(400, 'INVALID_IMAGE', '照片损坏或尺寸过大，请重新选择')
+  }
   const id = randomUUID()
   store.saveImage(actor.scope, id, actor.id, purpose, mime, data)
   return { id }
@@ -111,7 +123,23 @@ export function createServer({
   const points = mode === 'live' ? campusPoints(env.CAMPUS_POINTS_JSON) : null
   const store = openStore(filename)
   const { start, authorize, liveScope, runnerByActor } = createSessions(store, { mode, env, now, request })
-  const orders = createOrders(store, { mode, now, gateway, liveScope, runnerByActor, points })
+  const profiles = createProfiles(store)
+  const notifications = createNotifications(store, { mode, env, now, request })
+  const orders = createOrders(store, { mode, now, gateway, liveScope, runnerByActor, points, onChange: notifications.enqueue })
+  if (mode === 'preview') {
+    const samples = [
+      { kind: 'parcel', title: '代取一件快递', pickup: '校园快递服务站 2 号窗口', pickupCode: 'TEST-0021', feeFen: 390 },
+      { kind: 'takeaway', title: '帮取两份外卖', pickup: '南门外卖架 B 区', portions: 2, feeFen: 490 },
+      { kind: 'parcel', title: '明天帮取一件快递', pickup: '校园快递服务站 2 号窗口', pickupCode: 'TEST-0032', feeFen: 390, scheduled: true }
+    ]
+    for (const [index, sample] of samples.entries()) {
+      const actor = { id: 'demo-publisher-' + index, name: index === 1 ? '周同学' : '陈同学', scope: previewScope, role: 'member' }
+      if (!store.get(previewScope, 'account', actor.id)) store.set(previewScope, 'account', actor.id, { name: actor.name, avatar: 'runner' })
+      orders.create(actor, { ...sample, requestId: 'sample-' + new Date(now()).toISOString().slice(0, 10),
+        destination: '荔园 3 栋楼下', dueAt: now() + (sample.scheduled ? 26 : 2) * 3600_000,
+        note: '演示任务，可查看取送要求并体验锁单。', images: [] })
+    }
+  }
   const server = createHttpServer(async (req, res) => {
     const method = req.method
     try {
@@ -131,7 +159,13 @@ export function createServer({
         return res.end()
       }
       const actor = authorize(req.headers)
-      if (path === '/api/dashboard' && method === 'GET') return send(res, 200, orders.dashboard(actor))
+      if (path === '/api/dashboard' && method === 'GET') return send(res, 200, {
+        ...orders.dashboard(actor), notificationSettings: notifications.settings(actor)
+      })
+      if (path === '/api/profile' && method === 'GET') return send(res, 200, { user: profiles.read(actor) })
+      if (path === '/api/profile' && method === 'POST') return send(res, 200, { user: profiles.update(actor, await object(req)) })
+      if (path === '/api/notification-settings' && method === 'GET') return send(res, 200, notifications.settings(actor))
+      if (path === '/api/notification-settings' && method === 'POST') return send(res, 200, notifications.update(actor, await object(req)))
       if (path === '/api/orders' && method === 'POST') {
         const order = orders.create(actor, await object(req))
         return send(res, 201, { order: orders.view(actor, order) })
@@ -147,7 +181,8 @@ export function createServer({
       }
       const order = /^\/api\/orders\/([\da-f]{32})(?:\/([a-z]+))?$/.exec(path)
       if (order) {
-        const [, id, operation] = order
+        const [, requestedId, operation] = order
+        const id = store.get(actor.scope, 'legacyOrder', actor.id + ':' + requestedId)?.id || requestedId
         if (!operation && method === 'GET') return send(res, 200, { order: orders.detail(actor, id) })
         if (operation && method === 'POST') {
           if (financial.has(operation)) return send(res, 200, await orders.financial(actor, id, operation))
@@ -161,7 +196,7 @@ export function createServer({
       const message = error instanceof ApiError ? error.message : '服务暂不可用，请稍后重试'
       if (status >= 500) console.error('campus api', error.code || error.name)
       send(res, status, { code: error.code || 'SERVICE_UNAVAILABLE', message })
-    }
+    } finally { notifications.schedule() }
   })
   let maintaining = false
   const timer = setInterval(async () => {
@@ -172,7 +207,7 @@ export function createServer({
   timer.unref()
   server.on('close', () => {
     clearInterval(timer)
-    store.close()
+    notifications.close().finally(() => store.close())
   })
   return server
 }

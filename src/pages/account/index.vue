@@ -1,11 +1,13 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import Screen from '../../components/Screen.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Icon from '../../components/Icon.vue'
-import { mode, role } from '../../lib/api.js'
-import { dateText, money, navigate, paymentLabels, state } from '../../lib/presentation.js'
+import Avatar from '../../components/Avatar.vue'
+import { api, mode, uploadImage } from '../../lib/api.js'
+import { chooseImages, dateText, money, navigate, paymentLabels, state, toast } from '../../lib/presentation.js'
+import { updateNotifications } from '../../lib/notifications.js'
 import { localRecords } from '../../lib/templates.js'
 import { useDashboard } from '../../lib/useDashboard.js'
 
@@ -17,6 +19,13 @@ const section = ref('profile')
 const { dashboard, error, refresh } = useDashboard()
 const address = ref('')
 const localVersion = ref(0)
+const profileName = ref('')
+const profileAvatarId = ref('')
+const profileBusy = ref(false)
+const profileError = ref('')
+const profileLoaded = ref(false)
+const avatarBusy = ref(false)
+const noticeBusy = ref(false)
 const identity = computed(() => dashboard.value?.user)
 const records = type => identity.value ? localRecords(identity.value, type) : null
 const addresses = computed(() => { void localVersion.value; return records('addresses')?.list() || [] })
@@ -26,6 +35,45 @@ const events = computed(() => (dashboard.value?.orders || []).flatMap(order => (
   ...event, id: order.id, title: order.title
 }))).sort((a, b) => b.at - a.at).slice(0, 30))
 onLoad(query => { if (Object.hasOwn(labels, query.section)) section.value = query.section })
+watch(identity, value => {
+  if (!value || profileLoaded.value) return
+  profileLoaded.value = true
+  profileName.value = value.name
+  profileAvatarId.value = value.avatarId || ''
+}, { immediate: true })
+
+async function selectAvatar(event) {
+  if (avatarBusy.value || profileBusy.value) return
+  avatarBusy.value = true
+  profileError.value = ''
+  try {
+    const path = event?.detail?.avatarUrl || (await chooseImages(1))[0]
+    if (path) profileAvatarId.value = await uploadImage(path, 'avatar')
+  } catch (cause) { profileError.value = cause.message }
+  finally { avatarBusy.value = false }
+}
+async function saveProfile(event) {
+  if (profileBusy.value || avatarBusy.value) return
+  profileBusy.value = true
+  profileError.value = ''
+  try {
+    const name = event.detail?.value?.name ?? profileName.value
+    const result = await api('/profile', 'POST', { name, avatarId: profileAvatarId.value })
+    dashboard.value.user = { ...dashboard.value.user, ...result.user }
+    profileName.value = result.user.name
+    toast('个人资料已保存')
+  } catch (cause) { profileError.value = cause.message }
+  finally { profileBusy.value = false }
+}
+async function subscribeAgain() {
+  if (noticeBusy.value) return
+  noticeBusy.value = true
+  try {
+    dashboard.value.notificationSettings = await updateNotifications(dashboard.value.notificationSettings, true)
+    toast(mode.value === 'preview' ? '演示设置已保存' : '本次通知已订阅')
+  } catch (cause) { toast(cause.message) }
+  finally { noticeBusy.value = false }
+}
 
 function addAddress() {
   const value = address.value.trim()
@@ -50,11 +98,29 @@ function removeFavorite(id) {
     <view class="gutter stack account-content">
       <view v-if="error" class="field-error" role="alert">{{ error }}<button class="text-button clickable" @click="refresh">重试</button></view>
 
-      <view v-if="section === 'profile'" class="card pad-card row">
-        <image v-if="mode === 'preview'" class="account-avatar" :src="'/static/art/' + (role === 'runner' ? 'runner' : 'avatar') + '.webp'" mode="aspectFill" :webp="true" />
-        <view v-else class="account-avatar avatar-placeholder"><Icon name="person" :size="23" /></view>
-        <view class="grow"><text class="block strong">{{ identity?.name || '校园用户' }}</text><text class="small muted">{{ dashboard?.campus || '粤海校区' }} · {{ role === 'runner' ? '接单员' : '发单人' }}</text></view>
-      </view>
+      <form v-if="section === 'profile'" class="card pad-card stack" @submit="saveProfile">
+        <view class="row profile-photo">
+          <Avatar class="edit-avatar" :user="{ ...identity, avatarId: profileAvatarId }" />
+          <!-- #ifdef MP-WEIXIN -->
+          <button class="btn btn-outline clickable" open-type="chooseAvatar" :disabled="avatarBusy || profileBusy" @chooseavatar="selectAvatar">{{ avatarBusy ? '正在上传' : '选择微信头像' }}</button>
+          <!-- #endif -->
+          <!-- #ifndef MP-WEIXIN -->
+          <button class="btn btn-outline clickable" :disabled="avatarBusy || profileBusy" @click="selectAvatar">{{ avatarBusy ? '正在上传' : '更换头像' }}</button>
+          <!-- #endif -->
+        </view>
+        <view>
+          <text class="field-label">名字</text>
+          <!-- #ifdef MP-WEIXIN -->
+          <input v-model="profileName" name="name" type="nickname" class="field" maxlength="24" aria-label="名字" placeholder="填写名字或使用微信昵称" @blur="profileName = $event.detail.value" />
+          <!-- #endif -->
+          <!-- #ifndef MP-WEIXIN -->
+          <input v-model="profileName" name="name" class="field" maxlength="24" aria-label="名字" placeholder="填写你的名字" />
+          <!-- #endif -->
+        </view>
+        <text class="small muted">{{ mode === 'preview' ? '保存后，首页和个人页会显示新资料。' : '点击头像和名字可选择微信资料，也可以自行修改。' }}</text>
+        <text v-if="profileError" class="field-error" role="alert">{{ profileError }}</text>
+        <button class="btn btn-brand clickable" form-type="submit" :disabled="profileBusy || avatarBusy || !identity || !profileName.trim()">{{ profileBusy ? '正在保存' : '保存资料' }}</button>
+      </form>
 
       <template v-else-if="section === 'addresses'">
         <view v-for="value in addresses" :key="value" class="card pad-card row">
@@ -76,6 +142,11 @@ function removeFavorite(id) {
       </template>
 
       <template v-else-if="section === 'notifications'">
+        <view v-if="dashboard?.notificationSettings?.enabled" class="card pad-card stack">
+          <text class="strong">微信订单提醒</text>
+          <text class="small muted">{{ mode === 'preview' ? '演示模式。微信服务通知需要在小程序中授权。' : '每次订阅可接收一条通知，使用后可以继续订阅。' }}</text>
+          <button class="btn btn-outline clickable" :disabled="noticeBusy" @click="subscribeAgain">{{ noticeBusy ? '正在订阅' : '继续订阅' }}</button>
+        </view>
         <button v-for="event in events" :key="event.id + '-' + event.stage + '-' + event.at" class="card pad-card record row clickable" @click="navigate('order', { id: event.id })">
           <Icon name="bell" :size="19" />
           <view class="grow"><text class="block strong">{{ event.title }}</text><text class="small muted">{{ state[event.stage]?.label }} · {{ dateText(event.at) }}</text></view>
@@ -87,7 +158,7 @@ function removeFavorite(id) {
       <template v-else-if="section === 'refunds'">
         <view v-for="row in refunds" :key="row.paymentId" class="card pad-card record row">
           <Icon name="repeat" :size="20" /><view class="grow"><text class="block strong">{{ row.title }}</text><text class="small muted">{{ paymentLabels[row.status] }}</text></view>
-          <text class="strong money">{{ money(role === 'runner' ? row.feeFen : row.paidFen) }}</text>
+          <text class="strong money">{{ money(row.direction === 'income' ? row.feeFen : row.paidFen) }}</text>
           <button v-if="row.openable" class="btn btn-outline clickable" @click="navigate('order', { id: row.id })">查看</button>
         </view>
         <view v-if="!refunds.length" class="card empty"><text class="empty-title">暂无退款记录</text><text class="small muted">已付款的订单取消后，可在这里查看原路退款进度。</text></view>
@@ -115,6 +186,8 @@ function removeFavorite(id) {
 <style scoped>
 .account-content { padding-top: 12px; }
 .account-avatar { display: block; width: 47px; height: 47px; border-radius: 50%; flex: 0 0 auto; }
+.edit-avatar { width: 72px; height: 72px; }
+.profile-photo { margin-bottom: 4px; }
 .avatar-placeholder { display: flex; align-items: center; justify-content: center; background: #E7E7E7; }
 .record { width: 100%; min-height: 64px; text-align: left; }
 .record .grow, .account-content .grow { overflow-wrap: anywhere; }

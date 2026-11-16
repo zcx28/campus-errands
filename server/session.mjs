@@ -4,6 +4,7 @@ import { ApiError, requireThat } from './errors.mjs'
 const SESSION_TTL = 30 * 24 * 3600 * 1000
 export const campus = '粤海校区'
 export const areas = ['宿舍区', '教学区', '生活区']
+export const previewScope = 'preview:campus'
 export const previewPeople = {
   sender: { id: 'preview-sender', name: '林同学', avatar: 'avatar' },
   runner: { id: 'preview-runner', name: '陈同学', avatar: 'runner', gender: 'male' }
@@ -33,24 +34,28 @@ export function createSessions(store, { mode, env, now, request = fetch }) {
 
   function describe(session, role) {
     const scope = session.scope
-    if (mode === 'preview') return { ...previewPeople[role], role, scope, mode, canRun: true }
+    if (mode === 'preview' && scope !== previewScope) return { ...previewPeople[role], role, scope, mode, canRun: true }
     const person = store.get(scope, 'account', session.actor)
     requireThat(person, 401, 'SESSION_EXPIRED', '请重新登录')
-    const runner = runnerByActor(session.actor)
+    const runner = mode === 'preview' ? { gender: person.gender } : runnerByActor(session.actor)
     const canRun = !!runner
     requireThat(role !== 'runner' || canRun, 403, 'ROLE_UNAVAILABLE', '接单权限尚未开通')
     return {
-      id: session.actor, name: person.name, role, scope, mode, canRun,
+      id: session.actor, name: person.name, avatar: person.avatar, avatarId: person.avatarId,
+      legacyPreview: person.legacyPreview, role, scope, mode, canRun,
       openId: person.openId,
       gender: runner?.gender,
       merchant: runner?.merchant
     }
   }
 
-  async function start({ code }) {
+  async function start({ code, member }) {
     let session
     if (mode === 'preview') {
-      session = { scope: randomUUID(), actor: previewPeople.sender.id }
+      if (member === true) {
+        session = { scope: previewScope, actor: randomBytes(16).toString('hex') }
+        store.set(previewScope, 'account', session.actor, { name: '林同学', avatar: 'avatar', gender: 'male' })
+      } else session = { scope: randomUUID(), actor: previewPeople.sender.id }
     } else {
       requireThat(/^wx[\da-f]{16}$/i.test(env.WECHAT_APP_ID || '') && env.WECHAT_APP_SECRET,
         503, 'WECHAT_NOT_CONFIGURED', '微信登录尚未配置')
@@ -86,10 +91,24 @@ export function createSessions(store, { mode, env, now, request = fetch }) {
 
   function authorize(headers) {
     const token = /^Bearer ([\w-]{43})$/.exec(headers.authorization || '')?.[1]
-    const session = token && store.get('auth', 'session', digest(token))
-    const validScope = mode === 'live' ? session?.scope === liveScope : /^[\da-f-]{36}$/.test(session?.scope || '')
+    let session = token && store.get('auth', 'session', digest(token))
+    const validScope = mode === 'live' ? session?.scope === liveScope
+      : session?.scope === previewScope || /^[\da-f-]{36}$/.test(session?.scope || '')
     requireThat(session && validScope && session.expiresAt > now(), 401, 'SESSION_EXPIRED', '会话已过期，请重新登录')
-    return describe(session, headers['x-campus-role'] === 'runner' ? 'runner' : 'sender')
+    const role = ['runner', 'member'].includes(headers['x-campus-role']) ? headers['x-campus-role'] : 'sender'
+    if (mode === 'preview' && role === 'member' && session.scope !== previewScope) {
+      session = store.transaction(() => {
+        const actor = digest('preview-member:' + session.scope).slice(0, 32)
+        if (!store.get(previewScope, 'account', actor)) {
+          store.migratePreview(session.scope, previewScope, actor)
+          store.set(previewScope, 'account', actor, { name: '林同学', avatar: 'avatar', gender: 'male', legacyPreview: true })
+        }
+        const current = { ...session, scope: previewScope, actor }
+        store.set('auth', 'session', digest(token), current)
+        return current
+      })
+    }
+    return describe(session, role)
   }
 
   return { start, authorize, runnerByActor, liveScope }

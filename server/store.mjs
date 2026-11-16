@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
 import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
 
@@ -70,6 +71,27 @@ export function openStore(filename) {
     },
     saveImage(scope, id, owner, purpose, mime, bytes) {
       writeImage.run(scope, id, owner, purpose, mime, bytes)
+    },
+    migratePreview(from, scope, actorId) {
+      const orderId = id => createHash('sha256').update(actorId + ':legacy:' + id).digest('hex').slice(0, 32)
+      const memberId = id => ['preview-sender', 'preview-runner'].includes(id) ? actorId : id
+      for (const row of db.prepare('SELECT kind, id, body FROM documents WHERE scope = ?').all(from)) {
+        const value = JSON.parse(row.body)
+        let id = row.id
+        if (row.kind === 'order') {
+          id = orderId(row.id)
+          value.id = id
+          value.ownerId = memberId(value.ownerId)
+          value.runnerId = memberId(value.runnerId)
+          if (value.pastPayments) value.pastPayments = value.pastPayments.map(entry => ({ ...entry, runnerId: memberId(entry.runnerId) }))
+          write.run(scope, 'legacyOrder', actorId + ':' + row.id, JSON.stringify({ id }))
+        }
+        if (row.kind === 'paymentRoute') value.orderId = orderId(value.orderId)
+        write.run(scope, row.kind, id, JSON.stringify(value))
+      }
+      for (const image of db.prepare('SELECT * FROM images WHERE scope = ?').all(from)) {
+        writeImage.run(scope, image.id, memberId(image.owner), image.purpose, image.mime, image.bytes)
+      }
     },
     transaction(fn) {
       db.exec('BEGIN IMMEDIATE')

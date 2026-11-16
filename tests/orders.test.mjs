@@ -5,10 +5,10 @@ import { createServer } from '../server/index.mjs'
 
 let app, base
 let clock = Date.parse('2026-11-14T13:00:00+08:00')
-const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==', 'base64')
+const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADUlEQVQImWMwdgn9DwADRgHMzSX+5QAAAABJRU5ErkJggg==', 'base64')
 const draft = (overrides = {}) => ({
   requestId: 'test-order', kind: 'parcel', title: '代取一件快递',
-  pickup: '校园快递服务站', destination: '荔园 3 栋楼下', area: '宿舍区',
+  pickup: '校园快递服务站', destination: '荔园 3 栋楼下',
   dueAt: clock + 3600000, feeFen: 390, pickupCode: '0021', preference: 'any',
   ...overrides
 })
@@ -41,6 +41,42 @@ const get = (token, id, role) => request('/orders/' + id, { token, role })
 const action = (token, id, operation, role, body = {}) =>
   request('/orders/' + id + '/' + operation, { token, role, body })
 
+test('proof uploads reject a signature alone and a truncated PNG with a readable header', async () => {
+  const token = await session()
+  for (const bytes of [image.subarray(0, 8), image.subarray(0, -18)]) {
+    const body = new FormData()
+    body.append('purpose', 'delivery')
+    body.append('file', new Blob([bytes], { type: 'image/png' }), 'truncated.png')
+    const response = await request('/media', { token, role: 'runner', body })
+    assert.equal(response.status, 400)
+    assert.equal(response.data.code, 'INVALID_IMAGE')
+  }
+})
+
+test('orders omit removed form fields and a reserved runner can read task details', async () => {
+  const token = await session()
+  const outsider = await session()
+  const input = draft({ kind: 'takeaway', pickupCode: '', portions: 2, note: '两份外卖，请送到楼下', contact: '13800138000' })
+  const created = await request('/orders', { token, body: input })
+  assert.equal(created.status, 201)
+  const id = created.data.order.id
+  assert.equal(created.data.order.area, undefined)
+  assert.equal(created.data.order.tail, '')
+  const reserved = (await action(token, id, 'reserve', 'runner')).data.order
+  assert.equal(reserved.pickup, input.pickup)
+  assert.equal(reserved.destination, input.destination)
+  assert.equal(reserved.note, input.note)
+  assert.equal(reserved.portions, 2)
+  assert.equal(reserved.contact, undefined)
+  assert.equal(reserved.images, undefined)
+  assert.equal((await get(outsider, id, 'runner')).status, 404)
+  const detail = (await get(token, id, 'runner')).data.order
+  assert.equal(detail.destination, input.destination)
+  await action(token, id, 'pay', 'sender')
+  const accepted = (await action(token, id, 'accept', 'runner')).data.order
+  assert.equal(accepted.contact, input.contact)
+})
+
 test('a parcel request crosses both roles with verified preview payment and private proof', async () => {
   const token = await session()
   const outsider = await session()
@@ -56,6 +92,8 @@ test('a parcel request crosses both roles with verified preview payment and priv
   assert.equal((await get(outsider, id)).status, 404)
   const reserve = await action(token, id, 'reserve', 'runner')
   assert.equal(reserve.data.order.stage, 'reserved')
+  assert.equal(reserve.data.order.pickup, draft().pickup)
+  assert.equal(reserve.data.order.destination, draft().destination)
   assert.equal((await get(token, id, 'runner')).data.order.pickupCode, undefined)
   assert.equal((await action(token, id, 'accept', 'runner')).status, 409)
   const pay = await action(token, id, 'pay', 'sender')
@@ -86,9 +124,10 @@ test('a parcel request crosses both roles with verified preview payment and priv
 test('takeaway fields keep leading zeroes; cancellation is idempotent and refund stays on the original payment', async () => {
   const token = await session()
   const { data } = await request('/orders', { token, body: draft({
-    kind: 'takeaway', title: '帮取外卖', pickupCode: '', tail: '0008', portions: 2
+    kind: 'takeaway', title: '帮取外卖', area: '宿舍区', pickupCode: '', tail: '0008', portions: 2
   }) })
   assert.equal(data.order.tail, '0008')
+  assert.equal(data.order.area, '宿舍区')
   const id = data.order.id
   await action(token, id, 'reserve', 'runner')
   const paid = (await action(token, id, 'pay', 'sender')).data.order.payment

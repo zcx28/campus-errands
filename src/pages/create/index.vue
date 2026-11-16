@@ -10,7 +10,6 @@ import { back, dateText, dateValue, money, pad, preferences, service, services }
 import { localRecords } from '../../lib/templates.js'
 
 const labels = ['填写任务', '取送与费用', '确认任务']
-const areas = ['宿舍区', '教学区', '生活区']
 const step = ref(0)
 const error = ref('')
 const busy = ref(false)
@@ -21,15 +20,14 @@ const points = ref(null)
 const user = ref(null)
 const future = new Date(Date.now() + 60 * 60_000)
 const draft = reactive({
-  kind: '', title: '', note: '', pickup: '', destination: '', area: '',
+  kind: '', title: '', note: '', pickup: '', destination: '',
   date: dateValue(future), time: pad(future.getHours()) + ':' + pad(future.getMinutes()),
-  contact: '', fee: '', pickupCode: '', tail: '', portions: '1', preference: 'any'
+  contact: '', fee: '', pickupCode: '', portions: '1', preference: 'any'
 })
 const requestId = 'order-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)
 const parcel = computed(() => draft.kind !== 'takeaway')
-const availableAreas = computed(() => mode.value === 'preview' ? areas : areas.filter(area => points.value?.destinations[area]?.length))
 const pickupChoices = computed(() => points.value?.[draft.kind] || [])
-const dropChoices = computed(() => points.value?.destinations[draft.area] || [])
+const dropChoices = computed(() => [...new Set(Object.values(points.value?.destinations || {}).flat())])
 const preferenceLabel = computed(() => preferences.find(item => item.id === draft.preference)?.label)
 const feeFen = computed(() => /^\d{1,3}(\.\d{1,2})?$/.test(String(draft.fee).trim()) ? Math.round(Number(draft.fee) * 100) : 0)
 const dueAt = computed(() => new Date(draft.date + 'T' + draft.time + ':00').getTime())
@@ -39,7 +37,7 @@ onLoad(query => {
   if (query.scheduled) draft.date = dateValue(Date.now() + 24 * 3600_000)
   const template = uni.getStorageSync('campus-create-template')
   if (query.rebook && template?.kind === draft.kind) {
-    for (const key of ['title', 'note', 'pickup', 'destination', 'area', 'preference']) {
+    for (const key of ['title', 'note', 'pickup', 'destination', 'preference']) {
       if (typeof template[key] === 'string') draft[key] = template[key]
     }
     draft.fee = (Number(template.feeFen) / 100).toFixed(2)
@@ -62,11 +60,11 @@ function changeKind(kind) {
 function fillPreview() {
   if (!draft.kind) changeKind('parcel')
   Object.assign(draft, parcel.value ? {
-    pickup: '校园快递服务站 2 号窗口', destination: '荔园 3 栋楼下', area: '宿舍区',
+    pickup: '校园快递服务站 2 号窗口', destination: '荔园 3 栋楼下',
     pickupCode: '0021', fee: '3.90'
   } : {
-    pickup: '南门外卖架 B 区', destination: '荔园 3 栋楼下', area: '宿舍区',
-    tail: '0008', portions: '2', fee: '4.90'
+    pickup: '南门外卖架 B 区', destination: '荔园 3 栋楼下',
+    portions: '2', fee: '4.90'
   })
 }
 function previous() {
@@ -75,21 +73,14 @@ function previous() {
   step.value--
   uni.pageScrollTo({ scrollTop: 0, duration: 0 })
 }
-function selectArea(event) {
-  const area = availableAreas.value[Number(event.detail.value)]
-  if (mode.value === 'live' && area !== draft.area) draft.destination = ''
-  draft.area = area
-}
 function valid() {
   if (step.value === 0) {
     if (!draft.kind || !draft.title.trim()) return '请选择任务类型并填写标题。'
     if (parcel.value && !draft.pickupCode.trim() && !images.value.length) return '请填写取件码或添加取件凭证。'
-    if (!parcel.value && draft.tail && !/^\d{4}$/.test(draft.tail)) return '请填写四位手机尾号。'
-    if (!parcel.value && !draft.tail && !images.value.length) return '请填写手机尾号或添加订单截图。'
     if (!parcel.value && (!/^\d+$/.test(draft.portions) || Number(draft.portions) < 1 || Number(draft.portions) > 30)) return '取餐份数须为 1 至 30。'
   }
   if (step.value === 1) {
-    if (!draft.pickup.trim() || !draft.destination.trim() || !draft.area) return '请填写取送地点，并选择送达区域。'
+    if (!draft.pickup.trim() || !draft.destination.trim()) return '请填写取送地点。'
     if (mode.value === 'live' && (!pickupChoices.value.includes(draft.pickup) || !dropChoices.value.includes(draft.destination))) return '请选择服务范围内的取送点位。'
     if (!Number.isFinite(dueAt.value) || dueAt.value < Date.now() + 60_000 || dueAt.value > Date.now() + 7 * 24 * 3600_000) return '请选择未来七天内的送达时间。'
     if (feeFen.value < 1 || feeFen.value > 10000) return '跑腿费须在 ¥0.01 至 ¥100.00 之间。'
@@ -147,15 +138,14 @@ async function forward() {
           <input v-model="draft.title" class="field" maxlength="30" placeholder="例如：代取一件快递" aria-label="任务标题" />
           <text class="char-count tiny quiet">{{ draft.title.length }}/30</text>
         </view>
-        <view v-if="draft.kind" class="form-block">
-          <text class="field-label">{{ parcel ? '取件码' : '手机尾号' }}</text>
-          <input v-if="parcel" v-model="draft.pickupCode" class="field" maxlength="80" placeholder="输入取件码或在下方添加凭证" aria-label="取件码" />
-          <input v-else v-model="draft.tail" class="field" inputmode="numeric" maxlength="4" placeholder="取餐手机号后四位" aria-label="手机尾号" />
+        <view v-if="draft.kind && parcel" class="form-block">
+          <text class="field-label">取件码</text>
+          <input v-model="draft.pickupCode" class="field" maxlength="80" placeholder="输入取件码或在下方添加凭证" aria-label="取件码" />
         </view>
         <view v-if="draft.kind && !parcel" class="form-block">
           <text class="field-label">取餐份数</text><input v-model="draft.portions" class="field" type="number" maxlength="2" aria-label="取餐份数" />
         </view>
-        <PicturePicker v-if="draft.kind" v-model:images="images" class="form-block" purpose="pickup" :label="parcel ? '取件凭证' : '订单截图'" @loading="uploading = $event" />
+        <PicturePicker v-if="draft.kind" v-model:images="images" class="form-block" purpose="pickup" :label="parcel ? '取件凭证' : '订单截图（选填）'" @loading="uploading = $event" />
         <view class="form-block">
           <text class="field-label">备注</text>
           <textarea v-model="draft.note" class="field" maxlength="300" placeholder="可以补充包裹特征或交接方式" aria-label="备注" />
@@ -169,9 +159,9 @@ async function forward() {
             <view class="field row input-with-icon"><Icon name="target" :size="17" /><text class="grow">{{ draft.pickup || (parcel ? '选择取件地点' : '选择取餐地点') }}</text><Icon name="chevron" :size="16" /></view>
           </picker>
           <picker class="paired-input" mode="selector" :range="dropChoices" :disabled="!dropChoices.length" @change="draft.destination = dropChoices[Number($event.detail.value)]">
-            <view class="field row input-with-icon"><Icon name="pin" :size="17" /><text class="grow">{{ draft.destination || (draft.area ? '选择送达地址' : '先选择下方送达区域') }}</text><Icon name="chevron" :size="16" /></view>
+            <view class="field row input-with-icon"><Icon name="pin" :size="17" /><text class="grow">{{ draft.destination || '选择送达地址' }}</text><Icon name="chevron" :size="16" /></view>
           </picker>
-          <text v-if="!pickupChoices.length || !availableAreas.length" class="block small muted paired-input">此服务的校园点位尚未开放。</text>
+          <text v-if="!pickupChoices.length || !dropChoices.length" class="block small muted paired-input">此服务的校园点位尚未开放。</text>
         </template>
         <view v-if="mode === 'preview'" class="field row input-with-icon">
           <Icon name="target" :size="17" /><input v-model="draft.pickup" :aria-label="parcel ? '取件地点' : '取餐地点'" maxlength="120" :placeholder="parcel ? '输入详细取件地点' : '输入详细取餐地点'" />
@@ -182,12 +172,6 @@ async function forward() {
         <picker v-if="mode === 'preview' && savedAddresses.length" mode="selector" :range="savedAddresses" @change="draft.destination = savedAddresses[Number($event.detail.value)]">
           <view class="text-action saved-address">使用常用地址</view>
         </picker>
-        <view class="form-block">
-          <text class="field-label">送达区域</text>
-          <picker mode="selector" :range="availableAreas" :disabled="!availableAreas.length" @change="selectArea">
-            <view class="field row between"><text :class="{ quiet: !draft.area }">{{ draft.area || '选择送达区域' }}</text><Icon name="chevron" :size="16" /></view>
-          </picker>
-        </view>
         <view class="form-block">
           <text class="field-label">预计送达时间</text>
           <view class="row picker-row">
@@ -223,7 +207,6 @@ async function forward() {
             <view class="row between"><text class="muted">送达时间</text><text>{{ dateText(dueAt) }}</text></view>
             <view class="row between"><text class="muted">接单员条件</text><text>{{ preferenceLabel }}</text></view>
             <view v-if="parcel && draft.pickupCode" class="row between"><text class="muted">取件码</text><text>{{ draft.pickupCode }}</text></view>
-            <view v-if="!parcel && draft.tail" class="row between"><text class="muted">手机尾号</text><text>{{ draft.tail }}</text></view>
             <view v-if="!parcel" class="row between"><text class="muted">取餐份数</text><text>{{ draft.portions }} 份</text></view>
             <view v-if="images.length" class="row between"><text class="muted">已添加凭证</text><text>{{ images.length }} 张</text></view>
           </view>

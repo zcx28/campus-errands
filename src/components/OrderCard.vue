@@ -1,15 +1,16 @@
 <script setup>
 import { computed, ref } from 'vue'
 import Icon from './Icon.vue'
+import Avatar from './Avatar.vue'
 import ProofGallery from './ProofGallery.vue'
-import { mode, orderAction } from '../lib/api.js'
-import { confirmModal, dateText, money, paymentLabels, state, toast } from '../lib/presentation.js'
+import { orderAction } from '../lib/api.js'
+import { confirmModal, dateText, money, paymentLabels, service, state, toast } from '../lib/presentation.js'
 import { rebook } from '../lib/templates.js'
-const props = defineProps({ order: { type: Object, required: true }, role: String, compact: Boolean, hall: Boolean, hideAction: Boolean })
+const props = defineProps({ order: { type: Object, required: true }, compact: Boolean, hall: Boolean, hideAction: Boolean })
 const emit = defineEmits(['open', 'changed'])
 const info = computed(() => state[props.order.stage] || state.matching)
 const terminal = computed(() => ['completed', 'cancelled'].includes(props.order.stage))
-const senderAction = computed(() => props.role !== 'runner' && !props.hall && !props.hideAction)
+const senderAction = computed(() => props.order.isOwner && !props.hall && !props.hideAction)
 const contact = computed(() => senderAction.value && ['accepted', 'delivering'].includes(props.order.stage))
 const confirming = ref(false)
 async function confirm() {
@@ -21,9 +22,10 @@ async function confirm() {
 const action = computed(() => {
   if (props.hall) return '查看并锁单'
   const stage = props.order.stage
-  if (props.role === 'runner') {
-    return ({ reserved: '查看付款进度', awaiting_acceptance: '正式接单', accepted: '标记取到', delivering: '提交送达' })[stage] || '查看详情'
+  if (props.order.isRunner && stage !== 'reserved') {
+    return ({ awaiting_acceptance: '正式接单', accepted: '标记取到', delivering: '提交送达' })[stage] || '查看详情'
   }
+  if (stage === 'reserved' && !props.order.isOwner) return '查看任务详情'
   return ({ matching: '查看与取消', reserved: '去付款' })[stage] || '查看详情'
 })
 </script>
@@ -39,16 +41,16 @@ const action = computed(() => {
       <view class="grow">
         <text v-if="hideAction" class="task-title">{{ order.title }}</text>
         <button v-else class="task-title task-link clickable" @click="emit('open')">{{ order.title }}</button>
-        <text v-if="hall" class="block small muted">{{ order.area }} · {{ money(order.feeFen) }}</text>
-        <text v-else-if="compact" class="block small muted">{{ order.area }} · {{ money(order.feeFen) }}<text v-if="order.review"> · 已评价</text></text>
-        <view v-else-if="order.runnerName && role !== 'runner' && !terminal" class="row runner-line">
-          <image v-if="mode === 'preview'" class="runner-avatar" src="/static/art/runner.webp" mode="aspectFill" :webp="true" />
-          <view v-else class="runner-avatar avatar-placeholder"><Icon name="person" :size="15" /></view>
+        <text v-if="hall" class="block small muted">{{ service(order.kind).name }} · {{ money(order.feeFen) }}</text>
+        <text v-else-if="compact" class="block small muted">{{ service(order.kind).name }} · {{ money(order.feeFen) }}<text v-if="order.review"> · 已评价</text></text>
+        <view v-else-if="order.runnerName && order.isOwner && !terminal" class="row runner-line">
+          <Avatar class="runner-avatar" :user="{ avatar: 'runner', avatarId: order.runnerAvatarId }" />
           <view class="grow"><text class="block tiny muted">接单员</text><text class="block strong">{{ order.runnerName }}</text></view>
         </view>
         <text v-else class="block small muted">{{ order.stage === 'cancelled' && order.payment
           ? paymentLabels[order.payment.status] : info.detail }}</text>
         <text v-if="senderAction && order.runnerName && (contact || order.stage === 'delivered')" class="block small muted task-description">{{ info.detail }}</text>
+        <text v-if="hall && order.pickup" class="block small muted task-description">{{ order.pickup }} → {{ order.destination }}</text>
       </view>
       <Icon v-if="order.stage === 'matching' && !hall && !compact" name="hourglass" :size="31" />
     </view>

@@ -15,7 +15,7 @@ test('live WeChat adapter verifies the recipient, signed callbacks, original ref
   const write = (name, contents) => { const file = join(keys, name); writeFileSync(file, contents, { mode: 0o600 }); return file }
   const apiKey = '1'.repeat(32)
   const filename = join(keys, 'store.sqlite')
-  const campus = { parcel: ['校园快递服务站'], takeaway: ['南门外卖架'], destinations: { 宿舍区: ['荔园 3 栋楼下'] } }
+  const campus = { parcel: ['校园快递服务站'], takeaway: ['南门外卖架'], destinations: { 宿舍区: ['荔园 3 栋楼下'], 教学区: ['图书馆门口'] } }
   const env = {
     WECHAT_APP_ID: 'wx0123456789abcdef', WECHAT_APP_SECRET: 'fixture-only',
     CAMPUS_POINTS_JSON: JSON.stringify(campus), CAMPUS_WECHAT_PAY: 'partner_v3',
@@ -132,12 +132,13 @@ test('live WeChat adapter verifies the recipient, signed callbacks, original ref
   assert.equal((await live('/api/dashboard', invalid, 'runner')).status, 403)
   assert.deepEqual((await live('/api/dashboard', sender)).data.points, campus)
   const draft = {
-    requestId: 'live', kind: 'parcel', area: '宿舍区', title: '代取快递', pickupCode: '0012',
+    requestId: 'live', kind: 'parcel', title: '代取快递', pickupCode: '0012',
     pickup: campus.parcel[0], destination: campus.destinations.宿舍区[0], dueAt: clock + 60 * 60_000, feeFen: 390
   }
   const create = (api, token, data) => api('/api/orders', token, 'sender', data)
   assert.equal((await create(live, sender, { ...draft, kind: ['parcel'] })).status, 400)
   assert.equal((await create(live, sender, { ...draft, destination: '校外' })).status, 400)
+  assert.equal((await create(live, sender, { ...draft, requestId: 'another-destination', destination: campus.destinations.教学区[0] })).status, 201)
   const order = (await create(live, sender, draft)).data.order
   const detail = (id, token = sender, role = 'sender') => live('/api/orders/' + id, token, role)
   const act = (id, operation, token = sender, role = 'sender', body = {}) => live('/api/orders/' + id + '/' + operation, token, role, body)
@@ -145,6 +146,7 @@ test('live WeChat adapter verifies the recipient, signed callbacks, original ref
   assert.equal((await act(id, 'reserve', runner, 'runner')).status, 200)
   assert.equal((await act(id, 'reserve', second, 'runner')).status, 409)
   assert.equal((await detail(id, runner, 'runner')).data.order.pickupCode, undefined)
+  assert.equal((await detail(id, runner, 'runner')).data.order.destination, draft.destination)
   assert.equal((await act(id, 'accept', runner, 'runner')).status, 409)
   const attempts = await Promise.all([act(id, 'pay'), act(id, 'pay')])
   assert.equal(prepayCalls, 1)
@@ -174,6 +176,20 @@ test('live WeChat adapter verifies the recipient, signed callbacks, original ref
   assert.equal((await notice(live, 'refund', refundProof)).status, 204)
   assert.equal((await detail(id)).data.order.payment.status, 'refunded')
 
+  for (const source of ['notice', 'query']) {
+    const onTime = (await create(live, sender, { ...draft, requestId: 'on-time-' + source })).data.order.id
+    assert.equal((await act(onTime, 'reserve', runner, 'runner')).status, 200)
+    const tradeNo = (await act(onTime, 'pay')).data.order.payment.id
+    clock += 9 * 60_000
+    const proof = { ...trade.get(tradeNo), trade_state: 'SUCCESS', success_time: stamp() }
+    trade.set(tradeNo, proof)
+    clock += 2 * 60_000
+    if (source === 'notice') assert.equal((await notice(live, 'payment', proof)).status, 204)
+    else assert.equal((await act(onTime, 'refresh')).status, 200)
+    assert.equal((await detail(onTime)).data.order.stage, 'awaiting_acceptance', source)
+    assert.equal((await act(onTime, 'accept', runner, 'runner')).data.order.stage, 'accepted')
+  }
+
   const expired = (await create(live, sender, { ...draft, requestId: 'expired' })).data.order.id
   await act(expired, 'reserve', runner, 'runner')
   const late = (await act(expired, 'pay')).data.order.payment.id
@@ -198,4 +214,15 @@ test('live WeChat adapter verifies the recipient, signed callbacks, original ref
   assert.equal(operator('list')[0].id, feedback.id)
   assert.equal(operator('set', expired, feedback.id, '已处理').status, '已处理')
   assert.equal((await detail(expired)).data.order.feedback[0].status, '已处理')
+
+  const dueAt = clock + 5 * 60_000
+  const overdue = (await create(live, sender, { ...draft, requestId: 'overdue-delivery', dueAt })).data.order.id
+  assert.equal((await act(overdue, 'reserve', runner, 'runner')).status, 200)
+  const overdueTrade = (await act(overdue, 'pay')).data.order.payment.id
+  clock += 60_000
+  const paidBeforeDue = { ...trade.get(overdueTrade), trade_state: 'SUCCESS', success_time: stamp() }
+  clock = dueAt
+  assert.equal((await notice(live, 'payment', paidBeforeDue)).status, 204)
+  assert.equal((await detail(overdue)).data.order.payment.status, 'refund_requested')
+  assert.equal((await act(overdue, 'accept', runner, 'runner')).status, 409)
 })

@@ -7,7 +7,7 @@ import Icon from '../../components/Icon.vue'
 import PicturePicker from '../../components/PicturePicker.vue'
 import OrderCard from '../../components/OrderCard.vue'
 import ProofGallery from '../../components/ProofGallery.vue'
-import { getDashboard, getOrder, loadImage, mode, orderAction, payInWechat, role } from '../../lib/api.js'
+import { getDashboard, getOrder, loadImage, mode, orderAction, payInWechat } from '../../lib/api.js'
 import { confirmModal, dateText, money, paymentLabels, service, state, toast } from '../../lib/presentation.js'
 import { localRecords, rebook } from '../../lib/templates.js'
 
@@ -17,7 +17,6 @@ const id = ref('')
 const error = ref('')
 const busy = ref(false)
 const loading = ref(true)
-const refreshBusy = ref(false)
 const feedbackOpen = ref(false)
 const reviewOpen = ref(false)
 const messageOpen = ref(false)
@@ -32,8 +31,9 @@ const recurring = ref(false)
 const intervalMs = 5000
 let timer = null
 let focus = ''
-const isRunner = computed(() => role.value === 'runner')
-const owns = computed(() => !isRunner.value && !!order.value?.ownerName)
+let pendingRefresh = null
+const isRunner = computed(() => !!order.value?.isRunner)
+const owns = computed(() => !!order.value?.isOwner)
 const stage = computed(() => order.value?.stage || 'matching')
 const info = computed(() => state[stage.value])
 const fulfilled = computed(() => ['accepted', 'delivering', 'delivered', 'completed'].includes(stage.value))
@@ -42,20 +42,19 @@ const canContact = computed(() => fulfilled.value && !!order.value?.runnerId)
 const canRefreshPayment = computed(() => owns.value && (['reserved', 'awaiting_acceptance'].includes(stage.value) ||
   ['pending', 'refund_requested', 'refund_pending', 'refund_exception'].includes(order.value?.payment?.status)))
 const action = computed(() => {
+  if (stage.value === 'matching' && !owns.value) return ['reserve', '锁定任务']
+  if (stage.value === 'reserved' && owns.value) return ['pay', mode.value === 'preview' ? '演示微信付款' : '微信支付']
+  if (stage.value === 'delivered' && owns.value) return ['confirm', '确认收到']
   if (isRunner.value) return ({
-    matching: ['reserve', '锁定任务'], awaiting_acceptance: ['accept', '正式接单'],
+    awaiting_acceptance: ['accept', '正式接单'],
     accepted: ['pickup', '已取到'], delivering: ['deliver', '提交送达']
-  })[stage.value]
-  return ({
-    reserved: ['pay', mode.value === 'preview' ? '演示微信付款' : '微信支付'],
-    delivered: ['confirm', '确认收到']
   })[stage.value]
 })
 const proofTitle = computed(() => stage.value === 'delivering' && isRunner.value ? '上传送达凭证' : '送达凭证')
 
 onLoad(query => { id.value = query.id || ''; focus = query.focus })
 onShow(() => {
-  refresh(true)
+  if (!busy.value) refresh(true)
   timer = setInterval(() => {
     if (!busy.value && (canRefreshPayment.value || ['matching', 'reserved', 'awaiting_acceptance', 'accepted', 'delivering', 'delivered'].includes(stage.value))) {
       refresh(false)
@@ -71,14 +70,16 @@ function readSaved() {
   recurring.value = localRecords(user.value, 'recurring').list().some(item => item.id === order.value.id)
 }
 async function refresh(manual) {
-  if (refreshBusy.value || !id.value) return
-  refreshBusy.value = true
+  if (pendingRefresh || !id.value) return
+  const current = pendingRefresh = Symbol()
   if (manual) error.value = ''
   try {
     const data = await getOrder(id.value)
+    if (pendingRefresh !== current) return
     order.value = data.order
     if (!user.value) user.value = (await getDashboard()).user
     readSaved()
+    if (pendingRefresh !== current) return
     if (focus) {
       const target = focus
       focus = ''
@@ -91,12 +92,18 @@ async function refresh(manual) {
       }
     }
   } catch (cause) {
-    if (manual || !order.value) error.value = cause.message
-  } finally { loading.value = false; refreshBusy.value = false }
+    if (pendingRefresh === current && (manual || !order.value)) error.value = cause.message
+  } finally {
+    if (pendingRefresh === current) {
+      loading.value = false
+      pendingRefresh = null
+    }
+  }
 }
 async function run(operation, data = {}) {
   if (busy.value || uploading.value || !id.value) return
   busy.value = true
+  pendingRefresh = null
   error.value = ''
   try {
     const result = await orderAction(id.value, operation, data)
@@ -152,7 +159,7 @@ function toggleRecurring() {
   const items = record.list().filter(item => item.id !== id.value)
   if (!recurring.value) items.push({
     id: id.value, title: order.value.title, kind: order.value.kind, feeFen: order.value.feeFen,
-    area: order.value.area, preference: order.value.preference, pickup: order.value.pickup,
+    preference: order.value.preference, pickup: order.value.pickup,
     destination: order.value.destination, note: order.value.note
   })
   record.set(items)
@@ -178,7 +185,7 @@ async function previewPickup() {
         <button v-if="!loading" class="btn btn-outline retry" @click="refresh(true)">重试</button>
       </view>
       <template v-else>
-        <OrderCard :order="order" :role="role" hide-action />
+        <OrderCard :order="order" hide-action />
         <view v-if="order.pickup" class="card pad-card">
           <text class="section-title">取送信息</text>
           <view class="row route">
@@ -206,7 +213,7 @@ async function previewPickup() {
         </view>
         <view v-else class="card pad-card">
           <text class="section-title">任务信息</text>
-          <text class="block">{{ service(order.kind).name }} · {{ order.campus }} · {{ order.area }}</text>
+          <text class="block">{{ service(order.kind).name }} · {{ order.campus }}</text>
           <text class="block small muted route">预计送达 {{ dateText(order.dueAt) }}</text>
         </view>
 
@@ -272,11 +279,12 @@ async function previewPickup() {
           </view>
         </view>
         <text v-if="error" class="field-error" role="alert">{{ error }}</text>
+        <text v-if="action?.[0] === 'reserve' && !order.canReserve" class="block small muted">当前任务暂时无法锁定，请确认接单资格后刷新。</text>
       </template>
     </view>
 
     <view v-if="action && order" class="detail-dock">
-      <button class="btn btn-brand btn-wide clickable" :disabled="busy || uploading" @click="primary">{{ busy ? '处理中' : action[1] }}</button>
+      <button class="btn btn-brand btn-wide clickable" :disabled="busy || uploading || (action[0] === 'reserve' && !order.canReserve)" @click="primary">{{ busy ? '处理中' : action[1] }}</button>
     </view>
   </Screen>
 </template>

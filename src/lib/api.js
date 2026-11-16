@@ -6,15 +6,9 @@ let base = origin + '/api'
 if (!origin) base = 'http://127.0.0.1:4178/api'
 // #endif
 const sessionKey = 'campus-session:' + base
-export const role = ref(uni.getStorageSync('campus-role') === 'runner' ? 'runner' : 'sender')
 export const mode = ref(origin ? 'live' : 'preview')
 let token = uni.getStorageSync(sessionKey) || ''
 let connecting = null
-
-export function setRole(value) {
-  role.value = value
-  uni.setStorageSync('campus-role', value)
-}
 
 function request(path, { method = 'GET', data, authenticated = false } = {}) {
   return new Promise((resolve, reject) => {
@@ -34,7 +28,7 @@ function request(path, { method = 'GET', data, authenticated = false } = {}) {
 }
 
 function headers() {
-  return { Authorization: 'Bearer ' + token, 'X-Campus-Role': role.value }
+  return { Authorization: 'Bearer ' + token, 'X-Campus-Role': 'member' }
 }
 
 function wechatCode() {
@@ -59,7 +53,7 @@ async function session() {
     mode.value = result.mode
     if (token) return
     const code = mode.value === 'live' ? await wechatCode() : undefined
-    const data = await request('/session', { method: 'POST', data: code ? { code } : {} })
+    const data = await request('/session', { method: 'POST', data: code ? { code, member: true } : { member: true } })
     token = data.token
     uni.setStorageSync(sessionKey, token)
   })().finally(() => { connecting = null })
@@ -75,11 +69,6 @@ export async function api(path, method = 'GET', data) {
   try {
     return await request(path, { method, data, authenticated: true })
   } catch (error) {
-    if (error.code === 'ROLE_UNAVAILABLE' && role.value === 'runner') {
-      setRole('sender')
-      if (method === 'GET') return request(path, { method, data, authenticated: true })
-      throw error
-    }
     if (error.status !== 401) throw error
     token = ''
     uni.removeStorageSync(sessionKey)
