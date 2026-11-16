@@ -12,7 +12,8 @@ async function fixture(t) {
   let clock = Date.parse('2026-11-16T06:00:00Z')
   const now = () => clock
   const shares = new Map(), companies = new Map()
-  const channel = { shareCalls: 0, companyCalls: 0, remainingFen: 100, loseResponse: false, loseCompanyResponse: false, closed: false }
+  const channel = { shareCalls: 0, companyCalls: 0, remainingFen: 100, loseResponse: false, loseCompanyResponse: false,
+    shareError: null, companyError: null, closed: false }
   const gateway = {
     direct: true, ready: true, account: { appId: 'wx0123456789abcdef', mchId: '10001' },
     assertAllocation() {},
@@ -23,6 +24,7 @@ async function fixture(t) {
     async querySharing(order, company = false) { return (company ? companies : shares).get(order.payment.id) || null },
     async share(order) {
       channel.shareCalls++
+      if (channel.shareError) throw channel.shareError
       assert.deepEqual(order.allocation, { rule: 'running-fee-10pct-v1', companyFen: 10, runnerFen: 90 })
       const proof = { status: channel.closed ? 'manual' : 'paid', providerId: 'split-proof',
         detailId: 'rider-detail', paidAt: clock, outOrderNo: 'split_' + order.payment.id }
@@ -32,6 +34,7 @@ async function fixture(t) {
     },
     async unfreeze(order) {
       channel.companyCalls++
+      if (channel.companyError) throw channel.companyError
       assert.equal(shares.get(order.payment.id)?.status, 'paid')
       const proof = { status: 'paid', providerId: 'company-proof', detailId: 'company-detail', paidAt: clock,
         outOrderNo: 'finish_' + order.payment.id }
@@ -164,9 +167,27 @@ test('a 1 fen channel fee is borne by the company while the rider still receives
   assert.equal(result.data.order.settlement.status, 'paid')
   assert.equal(result.data.order.settlement.runnerFen, 90)
   assert.equal(result.data.order.settlement.companyFen, 10)
-  assert.equal(result.data.order.settlement.channelFeeFen, 1)
+  assert.equal(result.data.order.settlement.settlementDeductionFen, 1)
   assert.equal(result.data.order.settlement.company.netFen, 9)
   assert.equal(result.data.order.settlement.company.status, 'paid')
+})
+
+test('explicit insufficient funds and company rejection expose manual handling without losing rider debt or success', async t => {
+  await t.test('insufficient share funds', async t => {
+    const f = await fixture(t), id = await f.completed()
+    f.channel.shareError = Object.assign(new Error('fixture'), { channelCode: 'NOT_ENOUGH' })
+    const result = await f.act(id, 'withdraw', f.owner, { consent: true })
+    assert.equal(result.data.order.settlement.status, 'manual')
+    assert.equal((await f.api('/dashboard', f.owner)).data.walletSummary.manualFen, 90)
+  })
+  await t.test('company rejection', async t => {
+    const f = await fixture(t), id = await f.completed()
+    f.channel.companyError = Object.assign(new Error('fixture'), { channelCode: 'NO_AUTH' })
+    const result = await f.act(id, 'withdraw', f.owner, { consent: true })
+    assert.equal(result.data.order.settlement.status, 'paid')
+    assert.equal(result.data.order.settlement.company.status, 'manual')
+    assert.match(result.data.order.settlement.company.reason, /人工|核对/)
+  })
 })
 
 test('a closed rider share stays owed and a lost company unfreeze never releases the money twice', async t => {

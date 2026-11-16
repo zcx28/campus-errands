@@ -160,10 +160,11 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     const item = order.settlement
     if (!item) return undefined
     return { status: item.status, runnerFen: order.allocation.runnerFen, companyFen: order.allocation.companyFen,
-      channelFeeFen: item.channelFeeFen,
+      settlementDeductionFen: item.settlementDeductionFen ?? item.channelFeeFen,
       withdrawUntil: item.withdrawUntil, requestedAt: item.consentAt, paidAt: item.paidAt, reason: item.reason,
       outOrderNo: item.outOrderNo, detailId: item.detailId,
-      company: { status: item.company.status, netFen: item.company.expectedFen, paidAt: item.company.paidAt, detailId: item.company.detailId } }
+      company: { status: item.company.status, reason: item.company.reason, netFen: item.company.expectedFen,
+        paidAt: item.company.paidAt, detailId: item.company.detailId } }
   }
 
   function view(actor, order) {
@@ -372,6 +373,12 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
   function recordRefund(scope, id, paymentId, result) {
     return atomic(scope, id, current => {
       const payment = current.payment
+      if (payment?.id !== paymentId) {
+        const archived = current.pastPayments?.find(entry => entry.payment.id === paymentId)?.payment
+        requireThat(archived?.status === 'refunded' && archived.refundId === result.refundId && archived.providerId === result.providerId,
+          400, 'REFUND_MISMATCH', '退款原单不匹配')
+        return current
+      }
       requireThat(payment?.id === paymentId && payment.refundId === result.refundId &&
         payment.providerId === result.providerId, 400, 'REFUND_MISMATCH', '退款原单不匹配')
       if (payment.status === 'refunded' ||
@@ -428,7 +435,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     if (!order.settlement || ['available', 'manual'].includes(order.settlement.status) ||
         (order.settlement.status === 'paid' && ['paid', 'manual'].includes(order.settlement.company.status))) return order
     if (mode === 'preview') return saveSettlement(scope, order.id, {
-      status: 'paid', paidAt: now(), channelFeeFen: 0,
+      status: 'paid', paidAt: now(), settlementDeductionFen: 0,
       company: { ...order.settlement.company, status: 'paid', expectedFen: order.allocation.companyFen, paidAt: now() }
     })
     try {
@@ -442,7 +449,7 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
           const remainingFen = await gateway.remaining(order)
           requireThat(Number.isSafeInteger(remainingFen) && remainingFen >= order.allocation.runnerFen && remainingFen <= order.feeFen,
             409, 'SETTLEMENT_MANUAL', '本单待分资金不足以支付接单员应收金额，请联系客服核对')
-          order = saveSettlement(scope, order.id, { channelFeeFen: order.feeFen - remainingFen,
+          order = saveSettlement(scope, order.id, { settlementDeductionFen: order.feeFen - remainingFen,
             company: { ...order.settlement.company, expectedFen: remainingFen - order.allocation.runnerFen } })
           await gateway.addReceiver(order)
           proof = await gateway.share(order)
@@ -469,8 +476,8 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
         order = saveSettlement(scope, order.id, { company: { ...order.settlement.company, ...proof }, nextCheckAt: now() + minute })
       }
     } catch (error) {
-      const manual = ['SETTLEMENT_MANUAL', 'PAYMENT_VERIFICATION_FAILED', 'PAYMENT_NOT_READY'].includes(error.code) ||
-        ['NO_AUTH', 'RULE_LIMIT', 'PARAM_ERROR'].includes(error.channelCode)
+      const manual = ['SETTLEMENT_MANUAL', 'PAYMENT_VERIFICATION_FAILED', 'PAYMENT_NOT_READY', 'FEE_UNSUPPORTED'].includes(error.code) ||
+        ['NO_AUTH', 'RULE_LIMIT', 'PARAM_ERROR', 'NOT_ENOUGH'].includes(error.channelCode)
       const attempts = (order.settlement.attempts || 0) + 1
       const issue = { ...(manual ? { status: 'manual' } : {}),
         reason: error.code === 'SETTLEMENT_MANUAL' ? error.message : manual
@@ -556,27 +563,26 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
     const notice = gateway.decodeNotice(event, headers, raw)
     const link = store.get(liveScope, 'paymentRoute', notice.tradeNo)
     requireThat(link, 400, 'PAYMENT_MISMATCH', '未找到支付单')
-    await serialize(liveScope, link.orderId, async () => {
-      const order = lookup(liveScope, link.orderId)
-      const archived = order.pastPayments?.find(entry => entry.payment.id === notice.tradeNo)
-      if (archived) {
-        const historical = { ...order, payment: archived.payment, recipient: archived.recipient }
-        if (event === 'payment') {
-          requireThat(gateway.validateTrade(historical, notice.data).providerId === archived.payment.providerId,
-            400, 'PAYMENT_MISMATCH', '支付渠道单号不匹配')
-        } else gateway.validateRefund(historical, notice.data, true)
-        return
-      }
+    // Notifications only perform synchronous validated transactions, never wait on network work.
+    const order = lookup(liveScope, link.orderId)
+    const archived = order.pastPayments?.find(entry => entry.payment.id === notice.tradeNo)
+    if (archived) {
+      const historical = { ...order, payment: archived.payment, recipient: archived.recipient }
       if (event === 'payment') {
-        const proof = gateway.validateTrade(order, notice.data)
-        recordPaid(liveScope, order.id, notice.tradeNo, {
-          providerId: proof.providerId, paidAt: proof.paidAt, paidFen: proof.paidFen
-        })
-      } else {
-        const proof = gateway.validateRefund(order, notice.data, true)
-        recordRefund(liveScope, order.id, notice.tradeNo, proof)
-      }
-    })
+        requireThat(gateway.validateTrade(historical, notice.data).providerId === archived.payment.providerId,
+          400, 'PAYMENT_MISMATCH', '支付渠道单号不匹配')
+      } else gateway.validateRefund(historical, notice.data, true)
+      return
+    }
+    if (event === 'payment') {
+      const proof = gateway.validateTrade(order, notice.data)
+      recordPaid(liveScope, order.id, notice.tradeNo, {
+        providerId: proof.providerId, paidAt: proof.paidAt, paidFen: proof.paidFen
+      })
+    } else {
+      const proof = gateway.validateRefund(order, notice.data, true)
+      recordRefund(liveScope, order.id, notice.tradeNo, proof)
+    }
   }
 
   async function maintain() {
@@ -589,7 +595,6 @@ export function createOrders(store, { now, mode, gateway, liveScope, runnerByAct
         await serialize(liveScope, order.id, () => reconcileSettlement(liveScope, lookup(liveScope, order.id)))
         continue
       }
-      if (order.stage === 'reserved' && order.reserveUntil > now()) continue
       if (order.stage === 'awaiting_acceptance' && order.acceptUntil > now()) continue
       await serialize(liveScope, order.id, async () => {
         try { await reconcile(liveScope, lookup(liveScope, order.id)) } catch (error) {

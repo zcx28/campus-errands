@@ -53,7 +53,6 @@ export function createWechatPay({ env, now, request = fetch }) {
   config(!direct || (Number.isSafeInteger(maxBps) && maxBps >= 0 && maxBps <= 10000), 'CAMPUS_PROFIT_SHARING_MAX_BPS')
   const ready = !direct || (env.CAMPUS_PAYMENTS_ENABLED === 'true' && maxBps >= 9000)
   function assertAllocation(order) {
-    requireThat(ready, 503, 'PAYMENT_NOT_READY', '微信分账比例尚未核验，暂不可付款')
     if (!direct) return
     const { companyFen, runnerFen } = order.allocation || {}
     verified(Number.isSafeInteger(order.feeFen) && order.feeFen >= 1 && order.feeFen <= 10000 &&
@@ -109,8 +108,13 @@ export function createWechatPay({ env, now, request = fetch }) {
       }
       const requestId = response.headers.get('request-id') || ''
       const route = path.split('?')[0].replace(/\/(?:[\da-f]{20,64}|(?:split|finish)_[\da-f]{32})(?=\/|$)/g, '/{id}')
+      const safeId = value => /^[\w|*@-]{1,64}$/.test(value || '') ? value : undefined
+      const businessId = safeId(data?.out_trade_no || data?.out_refund_no || data?.out_order_no ||
+        path.match(/\/(?:out-trade-no|refunds|orders)\/([\w|*@-]+)(?:\/close)?(?:\?|$)/)?.[1])
+      const transactionId = safeId(data?.transaction_id || new URL(path, origin).searchParams.get('transaction_id') ||
+        path.match(/\/transactions\/([\w-]+)\/amounts/)?.[1])
       try {
-        console.info('wechatpay', JSON.stringify({ method, route, status: response.status,
+        console.info('wechatpay', JSON.stringify({ method, route, businessId, transactionId, status: response.status,
           requestId: /^[\x21-\x7e]{1,160}$/.test(requestId) ? requestId : 'unavailable' }))
       } catch { /* Logging must not change a financial operation's result. */ }
       if (response.ok) {
@@ -217,7 +221,8 @@ export function createWechatPay({ env, now, request = fetch }) {
     const { payment } = binding(order)
     verified(direct && payment.paidAt && /^[\w-]{1,64}$/.test(payment.providerId || ''))
     const amount = company ? order.settlement?.company.expectedFen ?? order.allocation?.companyFen : order.allocation?.runnerFen
-    verified(Number.isSafeInteger(amount) && amount >= (company ? 0 : 1) && amount <= order.feeFen)
+    verified(Number.isSafeInteger(amount) && amount >= (company ? 0 : 1) &&
+      amount <= (company ? order.allocation.companyFen : order.feeFen))
     return { transactionId: payment.providerId, outOrderNo: (company ? 'finish_' : 'split_') + payment.id,
       type: company ? 'MERCHANT_ID' : 'PERSONAL_OPENID', account: company ? mchId : order.recipient.openId, amount }
   }
@@ -281,6 +286,7 @@ export function createWechatPay({ env, now, request = fetch }) {
       return validateSharing(order, record, true)
     },
     async create(order) {
+      requireThat(ready, 503, 'PAYMENT_NOT_READY', '微信分账比例尚未核验，暂不可付款')
       assertAllocation(order)
       const { payment, subMchId } = binding(order)
       const record = await call('POST', '/v3/pay/' + (direct ? '' : 'partner/') + 'transactions/jsapi', {

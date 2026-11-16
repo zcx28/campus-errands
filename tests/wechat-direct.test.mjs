@@ -199,3 +199,14 @@ test('company unfreeze verifies the net 9 fen after the 1 fen fee, not its gross
   amount = 10
   await assert.rejects(f.gateway.unfreeze(f.order), { code: 'PAYMENT_VERIFICATION_FAILED' })
 })
+
+test('disabling new collection still permits a previously paid rider income to be shared', async t => {
+  const f = fixture(t, ({ body, signed }) => signed({ transaction_id: body.transaction_id,
+    out_order_no: body.out_order_no, order_id: 'existing-debt', state: 'FINISHED', receivers: [{
+      type: 'PERSONAL_OPENID', account: 'rider-openid', amount: 90, result: 'SUCCESS',
+      finish_time: new Date(f.now()).toISOString(), detail_id: 'existing-debt-detail'
+    }] }), { CAMPUS_PAYMENTS_ENABLED: 'false' })
+  Object.assign(f.order.payment, { providerId: '4200000000000000000000000001', paidAt: f.now() })
+  await assert.rejects(f.gateway.create(f.order), { code: 'PAYMENT_NOT_READY' })
+  assert.equal((await f.gateway.share(f.order)).status, 'paid')
+})
